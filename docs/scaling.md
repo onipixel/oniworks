@@ -1,0 +1,94 @@
+# Scaling OniWorks Horizontally
+
+OniWorks is memory-first: a single node needs no external services. When you
+grow past one node, you choose a sync transport per concern. This guide covers
+the two supported topologies and what changes in each subsystem.
+
+## The short version
+
+| Concern | Single node (default) | Multi-node option A: gossip | Multi-node option B: Redis |
+|---|---|---|---|
+| Oni Memory (KV + pub/sub) | in-process | built-in gossip cluster | `memory.Options{RedisURL}` |
+| Realtime broadcasts | in-process | rides on the store's transport | rides on the store's transport |
+| Sessions | `drivers.NewMemoryStore()` + sticky LB | sticky LB required | `drivers.NewRedis(url)` — no stickiness needed |
+| Queue | `drivers.NewMemory()` (per-node) | — | `drivers.NewRedis(url)` — shared, at-least-once |
+| Rate limiting | per-node windows | per-node windows | per-node windows (shared limiter is a roadmap item) |
+
+Gossip suits small clusters (2–5 nodes) with no extra infrastructure. Redis
+suits anything larger, mixed platforms, or when you already run Redis.
+
+## Option A — Gossip cluster (no external services)
+
+Each node lists its peers and shares a secret. Peering is directional — for
+full mesh, every node should list every other node:
+
+```go
+mem := memory.New(memory.Options{
+    NodeID:       "node-1",
+    BindAddr:     "0.0.0.0:7946",
+    Peers:        []string{"10.0.0.2:7946", "10.0.0.3:7946"},
+    GossipSecret: os.Getenv("GOSSIP_SECRET"), // unauthenticated (with a loud warning) if empty
+})
+hub := realtime.New(realtime.Options{Memory: mem})
+```
+
+What you get:
+
+- **KV replication** — last-writer-wins via vector clocks; deletes carry
+  tombstones so a reordered update cannot resurrect a deleted key.
+- **Cross-node broadcasts** — `hub.Broadcast` on node 2 reaches websocket
+  clients on node 1 (covered by `framework/realtime/multinode_test.go`).
+- **Cross-node presence** — `hub.Members("chat.room1")` counts members from
+  every node; presence entries are refreshed from each connection's ping
+  cycle.
+- **Backpressure** — each peer has one writer goroutine with a bounded queue
+  and write deadlines; a stuck peer is dropped and re-dialed, never leaked.
+
+Limits to respect:
+
+- `Incr` and `CompareAndSwap` are **node-local**. Concurrent increments on two
+  nodes converge to one node's value, not the sum (a PN-counter data model is
+  a post-1.0 item). Keep counters and locks on one node, or use Redis.
+- Gossip is eventually consistent. Deltas sent while a peer is down are lost
+  (no anti-entropy replay yet) — the peer converges on the next write.
+- Sessions stay node-local: use a **sticky load balancer** (or the Redis
+  session driver) so a user lands on the node that holds their session.
+
+## Option B — Redis transport
+
+Point the store at Redis instead of configuring peers:
+
+```go
+mem := memory.New(memory.Options{
+    NodeID:   "node-1",
+    RedisURL: os.Getenv("REDIS_URL"),
+})
+sessions := session.NewManager(mustRedis(sessiondrv.NewRedis(os.Getenv("REDIS_URL"))))
+qdriver, _ := queuedrivers.NewRedis(os.Getenv("REDIS_URL"))
+```
+
+- KV deltas and broadcasts fan out through Redis pub/sub; origin node IDs
+  prevent self-echo, and clocks ride along so LWW still holds.
+- The **Redis session driver** removes the sticky-LB requirement: any node can
+  serve any request. A Redis outage surfaces as an error, not a mass logout.
+- The **Redis queue driver** gives all nodes one shared queue with
+  at-least-once delivery: `Pop` reserves into a processing set, `Ack` clears
+  it, and a reaper requeues work abandoned by a crashed worker after its
+  visibility timeout.
+
+## Client behavior across nodes
+
+The `@oniworks/socket` client dedupes events by ID and resumes with
+`last_event_id` after reconnecting. Replay buffers are **per node**: an event
+that originated on another node is replayable only from nodes that saw it.
+After a reconnect that lands on a different node, treat the resume as
+best-effort and refetch authoritative state over HTTP.
+
+## Verifying a deployment
+
+- `framework/realtime/multinode_test.go` is the reference wiring: two stores,
+  two hubs, cross-node broadcast delivered exactly once, presence visible from
+  both nodes. Run it with `go test ./framework/realtime/ -run MultiNode -v`.
+- `go run ./testing/stress --skip-db` exercises the router, memory store, and
+  websocket hub of one node under load; run it against your build before and
+  after topology changes. CI runs a 2-second smoke of the same suite.

@@ -152,8 +152,17 @@ func init() { dbSeedCmd.Flags().String("class", "", "run a specific seeder class
 var routeListCmd = &cobra.Command{
 	Use:   "route:list",
 	Short: "List all registered routes",
-	RunE:  func(cmd *cobra.Command, args []string) error { return runAppCommand("route:list") },
+	RunE: func(cmd *cobra.Command, args []string) error {
+		asJSON, _ := cmd.Flags().GetBool("json")
+		sub := "route:list"
+		if asJSON {
+			sub += " json"
+		}
+		return runAppCommand(sub)
+	},
 }
+
+func init() { routeListCmd.Flags().Bool("json", false, "output routes as JSON") }
 
 // ─────────────────────────── key:generate ─────────────────────────
 
@@ -487,7 +496,9 @@ var dbDropCmd = &cobra.Command{
 // ─────────────────────────── helpers ──────────────────────────────
 
 func runAppCommand(cmd string) error {
-	fmt.Printf("[oni] → %s\n", cmd)
+	// Progress banner goes to stderr so machine-readable output (e.g.
+	// `oni route:list --json`) can be piped cleanly from stdout.
+	fmt.Fprintf(os.Stderr, "[oni] → %s\n", cmd)
 	if _, err := os.Stat("main.go"); err == nil {
 		c := exec.Command("go", "run", ".", "--oni-cmd="+cmd)
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
@@ -598,6 +609,9 @@ func scaffoldNew(name string, frontend, force bool) error {
 	writeProjectFile(name, ".env", envStub, map[string]any{"AppKey": key, "Name": name})
 	writeProjectFile(name, "config/app.yaml", appYamlStub, map[string]any{"Name": name})
 	writeProjectFile(name, ".gitignore", gitignoreStub, nil)
+	// Hot-reload config: `oni serve` prefers Air when it is installed and runs
+	// it from the project root, where it picks up this file.
+	writeProjectFile(name, ".air.toml", airTomlStub, nil)
 
 	// Write migration placeholder so the side-effect import compiles immediately
 	writeProjectFile(name, "database/migrations/migrations.go", migrationsPkgStub, nil)
@@ -745,6 +759,7 @@ const mainGoStub = `package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -818,8 +833,9 @@ func oniCommand(args []string) (string, bool) {
 // the --oni-cmd flag.
 func runOniCmd(cmd string) error {
 	// route:list only needs the configured router — no database required.
-	if cmd == "route:list" {
-		return listRoutes(buildApp())
+	// "route:list json" (from ` + "`oni route:list --json`" + `) selects JSON output.
+	if cmd == "route:list" || strings.HasPrefix(cmd, "route:list ") {
+		return listRoutes(buildApp(), strings.Contains(cmd, " json"))
 	}
 
 	_ = config.LoadEnv(".env")
@@ -869,8 +885,21 @@ func runOniCmd(cmd string) error {
 	}
 }
 
-func listRoutes(oni *app.Application) error {
+func listRoutes(oni *app.Application, asJSON bool) error {
 	routes := oni.Router.Routes()
+	if asJSON {
+		type routeInfo struct {
+			Method string ` + "`json:\"method\"`" + `
+			Path   string ` + "`json:\"path\"`" + `
+		}
+		out := make([]routeInfo, 0, len(routes))
+		for _, rt := range routes {
+			out = append(out, routeInfo{Method: rt.GetMethod(), Path: rt.GetPath()})
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	}
 	fmt.Printf("%-8s %s\n", "METHOD", "PATH")
 	fmt.Println(strings.Repeat("-", 50))
 	for _, rt := range routes {
@@ -958,6 +987,30 @@ storage/logs/*.log
 storage/memory.snap
 public/build/
 node_modules/
+tmp/
+`
+
+// airTomlStub configures Air (https://github.com/air-verse/air) hot reload for
+// `oni serve`: build the app from the module root into ./tmp, watch .go files,
+// and skip generated/runtime directories (tmp, storage, frontend assets).
+const airTomlStub = `# Air configuration for OniWorks hot reload (used by ` + "`oni serve`" + `).
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build -o ./tmp/main ."
+  bin = "tmp/main"
+  delay = 1000
+  include_ext = ["go"]
+  exclude_dir = ["tmp", "storage", "public", "node_modules", "resources"]
+  exclude_regex = ["_test\\.go"]
+  stop_on_error = true
+
+[log]
+  time = false
+
+[misc]
+  clean_on_exit = true
 `
 
 const viteConfigStub = `import { defineConfig } from 'vite'

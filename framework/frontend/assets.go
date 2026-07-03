@@ -1,6 +1,13 @@
 // Package frontend provides helpers for serving Vite-built frontend assets
 // embedded in the Go binary via go:embed, plus a development proxy for hot-module
 // reload during development.
+//
+// It also contains two TypeScript code generators:
+//
+//   - GenerateTypes emits TS interfaces for Go structs with json tags.
+//   - GenerateClient emits a typed, dependency-free fetch client from the
+//     router's named routes (see the documentation in client.go), reusing the
+//     same Go→TS type mapping.
 package frontend
 
 import (
@@ -281,11 +288,19 @@ func goTypeToTS(field string) string {
 	if len(parts) < 2 {
 		return "unknown"
 	}
-	goType := parts[1]
+	return mapGoType(parts[1])
+}
+
+// mapGoType maps a Go type expression (e.g. "string", "*User", "[]int64",
+// "map[string]bool") to its TypeScript equivalent. It is the single Go→TS
+// type mapper shared by GenerateTypes and GenerateClient.
+func mapGoType(goType string) string {
 	// Strip pointer
 	goType = strings.TrimPrefix(goType, "*")
 
 	switch goType {
+	case "":
+		return "unknown"
 	case "string":
 		return "string"
 	case "bool":
@@ -296,12 +311,11 @@ func goTypeToTS(field string) string {
 		return "number"
 	case "time.Time":
 		return "string" // ISO 8601
-	case "json.RawMessage":
+	case "json.RawMessage", "any", "interface{}":
 		return "unknown"
 	}
 	if strings.HasPrefix(goType, "[]") {
-		inner := goTypeToTS(strings.TrimPrefix(goType, "[]") + " x")
-		return inner + "[]"
+		return mapGoType(strings.TrimPrefix(goType, "[]")) + "[]"
 	}
 	if strings.HasPrefix(goType, "map[") {
 		return "Record<string, unknown>"

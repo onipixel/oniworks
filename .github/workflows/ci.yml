@@ -47,6 +47,26 @@ jobs:
       - name: PostgreSQL integration tests
         run: go test ./framework/database/ ./framework/migrations/ -run 'Integration|MigrateBatch' -v
 
+      - name: Performance regression gate
+        env:
+          ONIWORKS_PERF_GATE: "1"
+        run: go test ./framework/routing/ -run TestPerfGate -v
+
+      - name: Stress smoke (router + memory + websocket hub)
+        run: go run ./testing/stress --skip-db --workers 16 --duration 2s
+
+      - name: Coverage ratchet
+        # Current floor: 45% (measured 49% on 2026-07-02). Raise this as
+        # coverage grows; the roadmap target is 70%.
+        run: |
+          go test -coverprofile=cover.out ./framework/... > /dev/null
+          total=$(go tool cover -func=cover.out | tail -1 | grep -oE '[0-9]+\.[0-9]+')
+          echo "framework coverage: ${total}%"
+          awk -v t="$total" 'BEGIN { exit (t >= 45.0 ? 0 : 1) }' || {
+            echo "::error::framework coverage ${total}% fell below the 45% ratchet"
+            exit 1
+          }
+
   client:
     name: OniSocket TS client
     runs-on: ubuntu-latest

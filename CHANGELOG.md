@@ -4,6 +4,52 @@ All notable changes to OniWorks are documented here.
 
 ---
 
+## Unreleased — Production audit pass 2 + feature completion (toward 1.0)
+
+A second full-framework audit (performance, correctness, scale) followed by the
+feature work that closes the remaining 1.0 roadmap items. **29 test packages
+green**; CI gained a perf-regression gate, a stress smoke, and a coverage
+ratchet.
+
+### ⚠️ Breaking changes
+- **`routing`** — registering an exact duplicate route (same method + pattern) now **panics at registration** instead of silently shadowing. Handlers must not retain `*Context` past the request (contexts are pooled); use `WithContext`/`Detach` for anything that outlives it.
+- **`auth`** — `Logout(ctx, sess) error` now invalidates and regenerates the session (was `Logout(sess)`).
+- **`queue`** — the `Driver` interface gained `Ack(ctx, p)`; `Pop` now *reserves* (at-least-once delivery with a visibility-timeout reaper). Custom drivers must implement `Ack`.
+- **`storage`** — `Local.SignedURL` returns `ErrSignedURLUnsupported` instead of an unsigned permanent URL.
+- **`mail`** — `Send` now fails on template/attachment errors instead of delivering a broken message.
+- **`backup`** — `Upload` takes `storage.Disk` (the old anonymous interface was unsatisfiable).
+- **`admin`** — state-changing routes require a CSRF token (emitted automatically by the panel's own forms).
+
+### Performance
+- **Router rewritten as a per-method radix tree** with pooled contexts, atomic precomposed middleware chains, and zero-alloc matching: static/param dispatch **47–60 ns, 0 allocs** (was 1.1–1.9 µs, 38–57 allocs). Enforced by a CI perf gate.
+- Validation: precompiled rule params + lazy stringification — 1140 ns/11 allocs including new nested-struct validation.
+- Realtime: broadcast cost is now independent of node connection count (channel→conns index); event replay buffers evict when idle.
+- Gossip: one writer per peer with a bounded queue + write deadlines (no more per-message goroutines; ordering preserved).
+
+### Queue: at-least-once
+- Memory and Redis drivers reserve on Pop and requeue abandoned work after a visibility timeout (Redis via atomic Lua scripts).
+- `Dispatch` stamps `CanonicalName` — dispatched jobs now actually match their registration (previously every dispatched job dead-lettered on class mismatch).
+- Graceful shutdown requeues in-flight jobs instead of losing them.
+
+### New features
+- **Query builder**: `Sum/Avg/Min/Max`, cheap `EXISTS`, `Increment/Decrement`, `InsertMaps`/`InsertMany` (bulk), `UpsertMap`, `OnlyTrashed`/`Restore`, `WhereGroup`/`OrWhereGroup`, `WhereInSub`, `Chunk`/`ChunkByID`, `CursorPaginate`, `ToSQL`, `FirstOrCreateMap`/`UpdateOrCreateMap`.
+- **Typed API client generation**: `frontend.GenerateClient` emits a dependency-free TS fetch client from named routes (validated under `tsc --strict`).
+- **Redis session driver** (`session/drivers/redis.go`) — removes the sticky-LB requirement; outage-safe (transport errors are not "logged out").
+- **Validation custom messages**: `v.SetMessage(rule, template)` + per-field `validate_msg` tags with `{field}`/`{param}` placeholders.
+- **Multi-node correctness**: cross-node broadcast fixed (topic scheme previously never matched), origin envelopes prevent double delivery, KV delete tombstones prevent resurrection, presence refreshes with the ping cycle. Verified by a real two-node gossip integration test.
+- **Form binding** (`form` tags), cookie helpers, typed query/param accessors, `.air.toml` scaffolding, `route:list --json`, `oni new --force`.
+- `docs/scaling.md` — the horizontal-scale guide.
+
+### Fixed (highlights)
+- Panicking handlers under `Timeout` no longer kill the process; the error handler never writes to committed responses; `Validate` renders one body.
+- Postgres auto-ID `Insert` no longer escapes the active transaction; soft-delete scope applies to writes; MySQL migrations emit foreign keys.
+- Admin panel: list cells render, Delete no longer performs a Save, per-page template isolation.
+- `.env` values containing `#` inside quotes are no longer truncated.
+- Container: re-bind evicts cached singletons; circular dependencies error instead of overflowing the stack.
+- `APP_DEBUG=true` alone can no longer expose stack traces in production.
+
+---
+
 ## Unreleased — Hardening pass (toward v1.2 / 1.0)
 
 A full-framework security, correctness, and polish sweep. See `ROADMAP.md` and

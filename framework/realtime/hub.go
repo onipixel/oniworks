@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,24 @@ const broadcastTopicPrefix = "oni.broadcast."
 
 // broadcastTopicPattern subscribes to all cross-node broadcast topics.
 const broadcastTopicPattern = "oni.broadcast.**"
+
+// broadcastEnvelope wraps an event published to Oni Memory with the origin hub
+// id. The publishing hub is itself subscribed to broadcastTopicPattern on the
+// same store, so without an origin marker every local Broadcast loops back
+// through pub/sub and is delivered to local subscribers a second time.
+type broadcastEnvelope struct {
+	Origin string          `json:"origin,omitempty"`
+	Event  json.RawMessage `json:"event"`
+}
+
+// newHubID returns a random per-hub-instance identifier used as the broadcast
+// envelope origin. Random (not counter-based) so two nodes started at the same
+// instant can never collide.
+func newHubID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("hub-%x", b)
+}
 
 // ConnectHandler is called after a WebSocket connection is established and authenticated.
 type ConnectHandler func(c *Conn) error
@@ -50,6 +69,11 @@ type Options struct {
 	// EventBufferAge is how long events stay in the buffer (default: 2 minutes).
 	EventBufferAge time.Duration
 
+	// EventBufferIdleTTL is how long a channel's event ring may sit untouched
+	// (no push, no resume read) before the janitor evicts it. Without eviction,
+	// per-user channels grow the buffer map without bound. Default: 10 minutes.
+	EventBufferIdleTTL time.Duration
+
 	// PresenceChannels lists channel patterns that auto-track presence.
 	PresenceChannels []string
 
@@ -67,12 +91,26 @@ type Hub struct {
 	buffer   *EventBuffer
 	presence *PresenceManager
 
+	// id uniquely identifies this hub instance. Cross-node broadcasts are
+	// published wrapped in an envelope carrying this origin id so the hub can
+	// ignore its own publishes when they loop back through the local store's
+	// pub/sub (otherwise every local broadcast is delivered twice).
+	id string
+
 	// upgrader is per-Hub so its CheckOrigin can't be mutated on a shared global
 	// (which raced between hubs and, by default, allowed all origins → CSWSH).
 	upgrader websocket.Upgrader
 
 	mu    sync.RWMutex
 	conns map[string]*Conn // connID → *Conn
+
+	// chanSubs is the broadcast index: channel → set of locally subscribed
+	// connections. Maintained by Conn.Subscribe/Unsubscribe/detachConn so
+	// pushToChannel touches only subscribers instead of scanning every
+	// connection on the node. Guarded by its own chanMu; lock ordering is
+	// conn.subsMu → chanMu (chanMu is never held while acquiring subsMu).
+	chanMu   sync.RWMutex
+	chanSubs map[string]map[*Conn]struct{}
 
 	connectHandlers    []ConnectHandler
 	disconnectHandlers []DisconnectHandler
@@ -98,6 +136,9 @@ func New(opts Options) *Hub {
 	if opts.EventBufferAge <= 0 {
 		opts.EventBufferAge = 2 * time.Minute
 	}
+	if opts.EventBufferIdleTTL <= 0 {
+		opts.EventBufferIdleTTL = defaultBufferIdleTTL
+	}
 
 	// Per-Hub upgrader with an explicit origin policy. If no CheckOrigin is
 	// configured we DENY cross-origin upgrades by default (same-origin only)
@@ -112,9 +153,11 @@ func New(opts Options) *Hub {
 	h := &Hub{
 		opts:     opts,
 		mem:      opts.Memory,
+		id:       newHubID(),
 		router:   newEventRouter(),
 		buffer:   NewEventBuffer(opts.EventBufferSize, opts.EventBufferAge),
 		conns:    make(map[string]*Conn),
+		chanSubs: make(map[string]map[*Conn]struct{}),
 		ctx:      ctx,
 		cancel:   cancel,
 		logger:   opts.Logger,
@@ -124,6 +167,11 @@ func New(opts Options) *Hub {
 			CheckOrigin:     checkOrigin,
 		},
 	}
+	h.buffer.idleTTL = opts.EventBufferIdleTTL
+
+	// Evict idle per-channel event rings so per-user channels don't grow the
+	// resume buffer without bound. Stopped by Shutdown via h.ctx.
+	go h.buffer.janitor(h.ctx.Done(), janitorInterval(opts.EventBufferIdleTTL))
 
 	if opts.Memory != nil {
 		h.presence = newPresenceManager(opts.Memory)
@@ -308,10 +356,7 @@ func (h *Hub) Broadcast(channel string, payload any) error {
 	h.pushToChannel(channel, e)
 
 	// Publish to Oni Memory for cross-node delivery
-	if h.mem != nil {
-		b, _ := e.Encode()
-		h.mem.Publish(broadcastTopicPrefix+channel, b)
-	}
+	h.publishBroadcast(channel, e)
 	return nil
 }
 
@@ -322,11 +367,25 @@ func (h *Hub) BroadcastEvent(channel string, e *Event) error {
 	}
 	h.buffer.Push(channel, e)
 	h.pushToChannel(channel, e)
-	if h.mem != nil {
-		b, _ := e.Encode()
-		h.mem.Publish(broadcastTopicPrefix+channel, b)
-	}
+	h.publishBroadcast(channel, e)
 	return nil
+}
+
+// publishBroadcast publishes an event to Oni Memory for cross-node delivery,
+// wrapped in an origin envelope so this hub ignores its own loopback.
+func (h *Hub) publishBroadcast(channel string, e *Event) {
+	if h.mem == nil {
+		return
+	}
+	b, err := e.Encode()
+	if err != nil {
+		return
+	}
+	env, err := json.Marshal(broadcastEnvelope{Origin: h.id, Event: b})
+	if err != nil {
+		return
+	}
+	h.mem.Publish(broadcastTopicPrefix+channel, env)
 }
 
 // Push sends an event directly to a specific connection by ID.
@@ -341,19 +400,61 @@ func (h *Hub) Push(connID string, e *Event) bool {
 }
 
 // pushToChannel delivers e to all local connections subscribed to channel.
+// It consults the broadcast index, so the cost scales with the channel's
+// subscriber count — not with the total number of connections on the node.
 func (h *Hub) pushToChannel(channel string, e *Event) {
-	h.mu.RLock()
-	conns := make([]*Conn, 0, len(h.conns))
-	for _, c := range h.conns {
-		if c.IsSubscribed(channel) {
-			conns = append(conns, c)
-		}
+	h.chanMu.RLock()
+	set := h.chanSubs[channel]
+	conns := make([]*Conn, 0, len(set))
+	for c := range set {
+		conns = append(conns, c)
 	}
-	h.mu.RUnlock()
+	h.chanMu.RUnlock()
 
 	for _, c := range conns {
 		c.Send(e)
 	}
+}
+
+// ─────────────────────────── Broadcast index ─────────────────────
+
+// indexSubscribe adds a connection to the channel→conns broadcast index.
+// Called by Conn.Subscribe while holding the conn's subsMu (ordering:
+// subsMu → chanMu).
+func (h *Hub) indexSubscribe(channel string, c *Conn) {
+	h.chanMu.Lock()
+	set, ok := h.chanSubs[channel]
+	if !ok {
+		set = make(map[*Conn]struct{})
+		h.chanSubs[channel] = set
+	}
+	set[c] = struct{}{}
+	h.chanMu.Unlock()
+}
+
+// indexUnsubscribe removes a connection from the broadcast index, dropping the
+// channel's entry entirely once its last subscriber leaves.
+func (h *Hub) indexUnsubscribe(channel string, c *Conn) {
+	h.chanMu.Lock()
+	if set, ok := h.chanSubs[channel]; ok {
+		delete(set, c)
+		if len(set) == 0 {
+			delete(h.chanSubs, channel)
+		}
+	}
+	h.chanMu.Unlock()
+}
+
+// detachConn removes a closing connection from every index entry and marks it
+// detached so a racing Subscribe cannot re-insert it. Holds subsMu across the
+// index updates (subsMu → chanMu, same ordering as Subscribe/Unsubscribe).
+func (h *Hub) detachConn(c *Conn) {
+	c.subsMu.Lock()
+	c.detached = true
+	for ch := range c.subs {
+		h.indexUnsubscribe(ch, c)
+	}
+	c.subsMu.Unlock()
 }
 
 // handleRemoteBroadcast is the Oni Memory subscription handler for cross-node broadcasts.
@@ -378,6 +479,17 @@ func (h *Hub) handleRemoteBroadcast(topic string, payload any) {
 		}
 	}
 
+	// Broadcasts are published wrapped in an origin envelope. Skip our own
+	// loopback (local subscribers were already served by pushToChannel).
+	// A payload without an envelope (older node) is treated as a raw event.
+	var env broadcastEnvelope
+	if err := json.Unmarshal(b, &env); err == nil && len(env.Event) > 0 {
+		if env.Origin == h.id {
+			return
+		}
+		b = env.Event
+	}
+
 	var e Event
 	if err := json.Unmarshal(b, &e); err != nil {
 		return
@@ -396,16 +508,10 @@ func (h *Hub) RoomSize(channel string) int {
 	if h.presence != nil {
 		return h.presence.Count(channel)
 	}
-	// Fallback: count local connections
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	count := 0
-	for _, c := range h.conns {
-		if c.IsSubscribed(channel) {
-			count++
-		}
-	}
-	return count
+	// Fallback: count local subscribers via the broadcast index.
+	h.chanMu.RLock()
+	defer h.chanMu.RUnlock()
+	return len(h.chanSubs[channel])
 }
 
 // Members returns all presence info for a channel (cross-node via Oni Memory).
@@ -514,6 +620,10 @@ func (h *Hub) unregister(c *Conn) {
 	h.mu.Lock()
 	delete(h.conns, c.id)
 	h.mu.Unlock()
+
+	// Remove the connection from the broadcast index for every channel it was
+	// subscribed to (and block re-insertion by a racing Subscribe).
+	h.detachConn(c)
 
 	// Remove from all presence channels
 	if h.presence != nil {

@@ -42,8 +42,14 @@ type Conn struct {
 	lastEventID string
 
 	// subscriptions is the set of channel patterns this connection is subscribed to.
+	// subsMu also guards detached. Lock ordering: subsMu is always acquired
+	// BEFORE hub.chanMu (never the reverse) — Subscribe/Unsubscribe/detach hold
+	// subsMu while updating the hub's broadcast index.
 	subsMu sync.RWMutex
 	subs   map[string]bool
+	// detached is set once the hub has unregistered this connection; after that,
+	// Subscribe must not re-insert the conn into the hub's broadcast index.
+	detached bool
 
 	// metadata is arbitrary per-connection data set by auth/middleware hooks.
 	metaMu sync.RWMutex
@@ -86,16 +92,27 @@ func (c *Conn) Get(key string) (any, bool) {
 }
 
 // Subscribe marks this connection as interested in a channel pattern.
+// It also maintains the hub's channel→conns broadcast index so Broadcast only
+// touches subscribers instead of scanning every connection on the node.
 func (c *Conn) Subscribe(channel string) {
 	c.subsMu.Lock()
+	already := c.subs[channel]
 	c.subs[channel] = true
+	if !already && !c.detached && c.hub != nil {
+		c.hub.indexSubscribe(channel, c)
+	}
 	c.subsMu.Unlock()
 }
 
-// Unsubscribe removes a channel subscription.
+// Unsubscribe removes a channel subscription (and the broadcast-index entry).
 func (c *Conn) Unsubscribe(channel string) {
 	c.subsMu.Lock()
-	delete(c.subs, channel)
+	if _, ok := c.subs[channel]; ok {
+		delete(c.subs, channel)
+		if c.hub != nil {
+			c.hub.indexUnsubscribe(channel, c)
+		}
+	}
 	c.subsMu.Unlock()
 }
 

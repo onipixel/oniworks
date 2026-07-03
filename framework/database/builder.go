@@ -55,6 +55,7 @@ type Builder struct {
 	// Soft delete support
 	withTrashed bool
 	softDelete  bool
+	onlyTrashed bool
 
 	// released is set when the builder is returned to the pool. Terminal
 	// methods refuse to run on a released builder — reusing one after a
@@ -93,6 +94,7 @@ func (b *Builder) reset() {
 	b.rawArgs = nil
 	b.withTrashed = false
 	b.softDelete = false
+	b.onlyTrashed = false
 	b.released = false
 	b.err = nil
 }
@@ -389,10 +391,66 @@ func (b *Builder) Count() (int64, error) {
 	return count, rows.Scan(&count)
 }
 
-// Exists reports whether any row matches the query.
+// Exists reports whether any row matches the query. It issues
+// SELECT EXISTS(SELECT 1 FROM ... WHERE ...) — on both Postgres and MySQL the
+// engine can stop at the first matching row, which is much cheaper than
+// COUNT(*) on large tables.
 func (b *Builder) Exists() (bool, error) {
-	count, err := b.Count()
-	return count > 0, err
+	if b.released {
+		return false, errBuilderReleased
+	}
+	defer b.release()
+	if b.err != nil {
+		return false, b.err
+	}
+	rawQ, rawA := b.buildExists()
+	query, args := b.normalizePlaceholders(rawQ, rawA...)
+	rows, err := b.db.queryContext(b.ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return false, rows.Err()
+	}
+	var v any
+	if err := rows.Scan(&v); err != nil {
+		return false, err
+	}
+	return existsResult(v)
+}
+
+// buildExists wraps the current query in SELECT EXISTS(SELECT 1 ...). Ordering
+// and paging are stripped from the inner query since they don't affect the
+// result.
+func (b *Builder) buildExists() (string, []any) {
+	b.selects = append(b.selects[:0], "1")
+	b.orderBys = b.orderBys[:0]
+	b.limit, b.offset = 0, 0
+	inner, args := b.buildSelect()
+	return "SELECT EXISTS(" + inner + ")", args
+}
+
+// existsResult interprets the driver value returned by SELECT EXISTS(...):
+// Postgres yields a bool, MySQL an int64 (1/0), and some drivers text.
+func existsResult(v any) (bool, error) {
+	switch t := v.(type) {
+	case nil:
+		return false, nil
+	case bool:
+		return t, nil
+	case int64:
+		return t != 0, nil
+	case []byte:
+		var out bool
+		err := parseBoolInto(&out, string(t))
+		return out, err
+	case string:
+		var out bool
+		err := parseBoolInto(&out, t)
+		return out, err
+	}
+	return false, fmt.Errorf("database: Exists: unexpected result type %T", v)
 }
 
 // Page holds paginated query results.
@@ -445,6 +503,7 @@ func (b *Builder) Paginate(page, perPage int, dest any) (*Page[any], error) {
 	countB.havingArgs = append(countB.havingArgs, b.havingArgs...)
 	countB.withTrashed = b.withTrashed
 	countB.softDelete = b.softDelete
+	countB.onlyTrashed = b.onlyTrashed
 
 	total, err := countB.Count()
 	if err != nil {
@@ -861,12 +920,20 @@ func (b *Builder) buildSelect() (string, []any) {
 }
 
 // softDeleteClause returns the deleted_at guard for the current builder state,
-// or "" when soft-delete scoping does not apply.
+// or "" when soft-delete scoping does not apply. OnlyTrashed takes precedence
+// over WithTrashed: a builder scoped to trashed rows filters on
+// "deleted_at IS NOT NULL" even if WithTrashed was also called.
 func (b *Builder) softDeleteClause() string {
-	if b.softDelete && !b.withTrashed {
-		return b.db.grammar.QuoteIdent("deleted_at") + " IS NULL"
+	if !b.softDelete {
+		return ""
 	}
-	return ""
+	if b.onlyTrashed {
+		return b.db.grammar.QuoteIdent("deleted_at") + " IS NOT NULL"
+	}
+	if b.withTrashed {
+		return ""
+	}
+	return b.db.grammar.QuoteIdent("deleted_at") + " IS NULL"
 }
 
 // combineWhere merges the soft-delete guard with the user WHERE clause. It

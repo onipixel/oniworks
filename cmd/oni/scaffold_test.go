@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"text/template"
 )
@@ -24,6 +25,38 @@ func TestMainStubIsValidGo(t *testing.T) {
 	}
 	if _, err := parser.ParseFile(token.NewFileSet(), "main.go", buf.Bytes(), parser.AllErrors); err != nil {
 		t.Fatalf("generated main.go is not valid Go: %v\n---\n%s", err, buf.String())
+	}
+}
+
+// TestScaffoldCreatesAirToml scaffolds (without building) and checks the Air
+// hot-reload config exists and matches what `oni serve` expects: air runs from
+// the project root, so the build cmd must target the module root package.
+func TestScaffoldCreatesAirToml(t *testing.T) {
+	tmp := t.TempDir()
+	orig, _ := os.Getwd()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(orig)
+
+	if err := scaffoldNew("airapp", false, false); err != nil {
+		t.Fatalf("scaffoldNew: %v", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(tmp, "airapp", ".air.toml"))
+	if err != nil {
+		t.Fatalf(".air.toml not scaffolded: %v", err)
+	}
+	toml := string(data)
+	for _, want := range []string{
+		`cmd = "go build -o ./tmp/main ."`,
+		`include_ext = ["go"]`,
+		`"tmp"`,
+		`"storage"`,
+	} {
+		if !strings.Contains(toml, want) {
+			t.Errorf(".air.toml missing %s\n---\n%s", want, toml)
+		}
 	}
 }
 
@@ -57,6 +90,10 @@ func TestScaffoldedAppBuilds(t *testing.T) {
 	}
 
 	appDir := filepath.Join(tmp, "myapp")
+	if _, err := os.Stat(filepath.Join(appDir, ".air.toml")); err != nil {
+		t.Fatalf("scaffold did not create .air.toml: %v", err)
+	}
+
 	gomod := "module myapp\n\ngo 1.25\n\nrequire github.com/onipixel/oniworks v0.0.0\n\nreplace github.com/onipixel/oniworks => " + repoRoot + "\n"
 	if err := os.WriteFile(filepath.Join(appDir, "go.mod"), []byte(gomod), 0644); err != nil {
 		t.Fatal(err)

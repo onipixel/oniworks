@@ -61,6 +61,18 @@ type entry struct {
 	Clock     ClockValue
 }
 
+// defaultTombstoneTTL is how long delete tombstones are retained before the
+// eviction tick garbage-collects them. It only needs to exceed the plausible
+// reordering window of the sync transport (seconds), so minutes is generous.
+const defaultTombstoneTTL = 10 * time.Minute
+
+// tombstone records a delete with its clock so late-arriving, causally older
+// sets cannot resurrect the key (and so a stale delete cannot kill a newer set).
+type tombstone struct {
+	clock     ClockValue
+	deletedAt time.Time
+}
+
 func (e *entry) expired() bool {
 	return !e.ExpiresAt.IsZero() && time.Now().After(e.ExpiresAt)
 }
@@ -73,8 +85,12 @@ type Store struct {
 	nodeID  string
 	clock   *VectorClock
 
-	mu      sync.RWMutex
-	data    map[string]*entry
+	mu    sync.RWMutex
+	data  map[string]*entry
+	// tombs records recent deletes (key → tombstone) for conflict resolution
+	// against reordered remote sets. GC'd by evict after tombstoneTTL.
+	tombs        map[string]tombstone
+	tombstoneTTL time.Duration
 
 	pubsub  *PubSub
 	gossip  *gossipTransport  // nil in single-node mode
@@ -99,12 +115,14 @@ func New(opts Options) *Store {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Store{
-		opts:   opts,
-		nodeID: nodeID,
-		clock:  NewVectorClock(nodeID),
-		data:   make(map[string]*entry),
-		ctx:    ctx,
-		cancel: cancel,
+		opts:         opts,
+		nodeID:       nodeID,
+		clock:        NewVectorClock(nodeID),
+		data:         make(map[string]*entry),
+		tombs:        make(map[string]tombstone),
+		tombstoneTTL: defaultTombstoneTTL,
+		ctx:          ctx,
+		cancel:       cancel,
 	}
 	s.pubsub = newPubSub()
 
@@ -154,6 +172,9 @@ func (s *Store) Set(key string, value any, ttl time.Duration) {
 		}
 	}
 	s.data[key] = e
+	// A fresh local write supersedes any prior delete of this key: its clock
+	// ticks past everything this node has merged, so clear the tombstone.
+	delete(s.tombs, key)
 	s.mu.Unlock()
 
 	// Notify pub/sub subscribers for this key
@@ -216,12 +237,16 @@ func (s *Store) Has(key string) bool {
 	return ok
 }
 
-// Delete removes a key.
+// Delete removes a key. The delete is stamped with a fresh clock and recorded
+// as a tombstone so a reordered (causally older) remote set cannot resurrect
+// the key here or on peers.
 func (s *Store) Delete(key string) {
+	cv := s.clock.Tick()
 	s.mu.Lock()
 	delete(s.data, key)
+	s.tombs[key] = tombstone{clock: cv, deletedAt: time.Now()}
 	s.mu.Unlock()
-	s.syncDelete(key)
+	s.syncDelete(key, cv)
 }
 
 // Expire updates the TTL of an existing key.
@@ -266,6 +291,7 @@ func (s *Store) IncrBy(key string, n int64) int64 {
 	next := current + n
 	cv := s.clock.Tick()
 	s.data[key] = &entry{Value: next, Clock: cv}
+	delete(s.tombs, key) // local write supersedes any prior delete
 	return next
 }
 
@@ -294,6 +320,7 @@ func (s *Store) CompareAndSwap(key string, expected, newValue any, ttl time.Dura
 		ne.ExpiresAt = time.Now().Add(ttl)
 	}
 	s.data[key] = ne
+	delete(s.tombs, key) // local write supersedes any prior delete
 	return true
 }
 
@@ -353,6 +380,7 @@ func (s *Store) Count(pattern string) int { return len(s.Keys(pattern)) }
 func (s *Store) Flush() {
 	s.mu.Lock()
 	s.data = make(map[string]*entry)
+	s.tombs = make(map[string]tombstone)
 	s.mu.Unlock()
 }
 
@@ -416,6 +444,12 @@ func (s *Store) evict() {
 			delete(s.data, k)
 		}
 	}
+	// GC delete tombstones once they outlive the reordering window.
+	for k, t := range s.tombs {
+		if now.Sub(t.deletedAt) > s.tombstoneTTL {
+			delete(s.tombs, k)
+		}
+	}
 	s.mu.Unlock()
 }
 
@@ -438,6 +472,16 @@ func (s *Store) watchShutdown() {
 func (s *Store) applyRemoteSet(key string, value any, expiresAt time.Time, clock ClockValue) bool {
 	s.clock.Merge(clock)
 	s.mu.Lock()
+	// Consult delete tombstones first: if the key was deleted with a clock that
+	// wins against this write, the set is stale — do not resurrect the key.
+	// Otherwise the set is newer than the delete and clears the tombstone.
+	if t, ok := s.tombs[key]; ok {
+		if t.clock.After(clock) {
+			s.mu.Unlock()
+			return false
+		}
+		delete(s.tombs, key)
+	}
 	existing, ok := s.data[key]
 	// Last-write-wins: only apply if received clock is newer.
 	applied := !ok || !existing.Clock.After(clock)
@@ -453,11 +497,30 @@ func (s *Store) applyRemoteSet(key string, value any, expiresAt time.Time, clock
 	return applied
 }
 
-// applyRemoteDelete applies a delete received from a peer.
-func (s *Store) applyRemoteDelete(key string) {
+// applyRemoteDelete applies a delete received from a peer, using the delete's
+// clock to resolve conflicts: a delete that lost to a newer local set is
+// ignored, and a winning delete leaves a tombstone so a reordered older set
+// arriving later cannot resurrect the key.
+func (s *Store) applyRemoteDelete(key string, clock ClockValue) {
+	if len(clock.Vector) == 0 {
+		// Unclocked delete (older peer / legacy wire format): apply
+		// unconditionally, preserving the previous behavior.
+		s.mu.Lock()
+		delete(s.data, key)
+		s.mu.Unlock()
+		return
+	}
+	s.clock.Merge(clock)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.data[key]; ok && existing.Clock.After(clock) {
+		// The local value is newer than the delete — the delete lost.
+		return
+	}
 	delete(s.data, key)
-	s.mu.Unlock()
+	if t, ok := s.tombs[key]; !ok || clock.After(t.clock) {
+		s.tombs[key] = tombstone{clock: clock, deletedAt: time.Now()}
+	}
 }
 
 // applyRemotePublish delivers a pub/sub message from a peer to local subscribers.
@@ -474,12 +537,12 @@ func (s *Store) syncSet(key string, e *entry) {
 	}
 }
 
-// syncDelete sends a delete delta to all peers.
-func (s *Store) syncDelete(key string) {
+// syncDelete sends a delete delta (with its clock) to all peers.
+func (s *Store) syncDelete(key string, clock ClockValue) {
 	if s.gossip != nil {
-		s.gossip.broadcastDelete(key)
+		s.gossip.broadcastDelete(key, clock)
 	} else if s.redis != nil {
-		s.redis.broadcastDelete(key)
+		s.redis.broadcastDelete(key, clock)
 	}
 }
 

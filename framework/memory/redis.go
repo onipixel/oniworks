@@ -98,7 +98,11 @@ func (a *redisSyncAdapter) applyMsg(raw string) {
 		}
 		a.store.applyRemoteSet(delta.Key, value, exp, clock)
 	case "delete":
-		a.store.applyRemoteDelete(delta.Key)
+		clock := ClockValue{}
+		if delta.Clock != nil {
+			clock = *delta.Clock
+		}
+		a.store.applyRemoteDelete(delta.Key, clock)
 	case "publish":
 		var value any
 		if err := json.Unmarshal(delta.Value, &value); err != nil {
@@ -135,8 +139,9 @@ func (a *redisSyncAdapter) broadcastSet(key string, e *entry) {
 	})
 }
 
-func (a *redisSyncAdapter) broadcastDelete(key string) {
-	a.publish(redisDelta{Type: "delete", Key: key, Origin: a.store.nodeID})
+func (a *redisSyncAdapter) broadcastDelete(key string, clock ClockValue) {
+	c := clock
+	a.publish(redisDelta{Type: "delete", Key: key, Origin: a.store.nodeID, Clock: &c})
 }
 
 func (a *redisSyncAdapter) broadcastPublish(topic string, payload any) {

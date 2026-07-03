@@ -113,14 +113,14 @@ command works**. This is the difference between a library and a framework.
 **TypeScript client** the README already advertises.
 
 - [x] **Ship the `OniSocket` TS client** — dependency-free typed SDK in `client/` (`@oniworks/socket`): channels, typed listeners, auto-reconnect (exp. backoff), resume via `last_event_id`, heartbeat, presence helpers. Server gained explicit `oni:subscribe`/`oni:unsubscribe` so `channel().on()` receives broadcasts even on handled channels. `client/oni-socket.ts`, `framework/realtime` · type-checks under strict + 5 Node tests (mock WebSocket) in `client/oni-socket.test.mjs`
-- [ ] **Typed API client generation** — extend `frontend.GenerateTypes` to emit a fetch client from routes + structs (end-to-end Go→TS types).
+- [x] **Typed API client generation** — `frontend.GenerateClient(routes, out, opts...)` emits a dependency-free typed fetch client from named routes: nested `api.user.show({id})`, encoded path params, per-route request/response types via `WithRouteTypes` (reuses the shared Go→TS mapper), `ApiError` + configurable runtime. Output validated under `tsc --strict`. `framework/frontend/client.go` · tested in `client_test.go`
 - [x] **Presence across nodes** — `Members` now decodes cross-node entries (`PresenceInfo` or JSON `map`); `PresenceInfo` gob-registered; `Store.Keys` gained real glob matching so `LeaveAll`'s `*:connID` pattern works. `framework/realtime`, `framework/memory` · tested in `presence_test.go`, `glob_test.go`
 - [x] **Distributed Oni Memory correctness** — `ClockValue` fields exported (survives gob over gossip) and `After` does proper vector-dominance comparison with deterministic concurrent tie-break. `framework/memory/clock.go` · tested in `clock_test.go`. *(Propagating `Incr`/`CAS` cross-node still pending — currently node-local.)*
 - [x] **Redis queue atomicity** — `promoteDelayed` is now a single atomic Lua `EVAL` (`LPUSH` only if `ZREM` removed the member), killing double-promotion. `framework/queue/drivers/redis.go` · build-verified (needs a live Redis to integration-test).
 - [x] **Resume/replay robustness** — when `last_event_id` has aged out of the ring, the buffer now replays the whole in-window buffer instead of nothing (at-least-once; client dedupes by id). `framework/realtime/resume.go` · tested in `resume_test.go`
-- [ ] **Horizontal-scale guide** — a documented, tested multi-node deployment (sticky vs broadcast, Redis vs gossip) with a load-test result.
+- [x] **Horizontal-scale guide** — `docs/scaling.md`: both topologies (gossip vs Redis, sticky vs Redis sessions) with honest limits (node-local `Incr`/`CAS`, per-node replay buffers), backed by a real two-node gossip integration test and the `testing/stress` CI smoke.
 
-**DoD:** A multi-node integration test broadcasts across nodes with correct presence counts and no lost/duplicated messages; the TS client connects, subscribes, survives a reconnect, and replays missed events. **Client side ✅** (mock-WS tests); multi-node Go integration + scale guide still pending.
+**DoD:** A multi-node integration test broadcasts across nodes with correct presence counts and no lost/duplicated messages; the TS client connects, subscribes, survives a reconnect, and replays missed events. **✅ met** — `framework/realtime/multinode_test.go` runs two stores over real TCP gossip + two hubs + two websocket clients: a broadcast originating on node 2 reaches node 1's client exactly once, presence is visible cross-node (and building it caught a single-node double-delivery bug, now fixed with origin envelopes).
 
 > **✅ M3 core COMPLETE (this session):** the headline `OniSocket` TS client now exists (was advertised but missing) — typed, reconnecting, resuming, with mock-WebSocket tests. Backend distributed-correctness bugs fixed and unit-tested: vector clock (gob + comparison), presence cross-node decode + glob `LeaveAll`, resume-on-aged-out, Redis atomic promote. Remaining M3: typed API-client generation, cross-node `Incr`/`CAS` propagation, a live multi-node integration test + horizontal-scale guide (need a multi-node/Redis test rig).
 
@@ -132,8 +132,8 @@ command works**. This is the difference between a library and a framework.
 
 - [x] **Cover the untested high-risk modules** — `roles` (segment-aware wildcard fix), `secrets` (nonce-uniqueness + tamper), `storage` (path-traversal fix), `mail` (cleartext-default fix) now covered, on top of `database`/`auth`/`migrations`/`admin`/`metrics`/`health`/`errors`. **24/28 modules tested** (was 12/28); the 4 remaining are bootstrap glue / shell-out wrappers (`app`, `backup`, `deploy`, `testing`).
 - [x] **Race + integration in CI** — added `.github/workflows/ci.yml`: build + vet + `go test -race` + Postgres-service integration job (`ONIWORKS_TEST_DSN`) + a Node job that type-checks/builds/tests the TS client.
-- [ ] **Stress regression gate** — wire `testing/stress` into CI with threshold assertions so perf numbers in the README stay honest.
-- [ ] **Coverage target** — ≥70% on `framework/...`, enforced.
+- [x] **Stress regression gate** — CI now runs a `testing/stress` smoke (`--skip-db`, 2s) plus a hard perf gate: `TestPerfGate` (env-gated) re-runs the router hot-path benchmarks and fails on any allocation regression or an order-of-magnitude latency regression. `.github/workflows/ci.yml`, `framework/routing/perfgate_test.go`
+- [ ] **Coverage target** — ≥70% on `framework/...`. A **45% ratchet is now enforced in CI** (measured 49% on 2026-07-02); raise the floor as coverage grows toward 70%.
 
 > **✅ M4 core COMPLETE (this session):** test coverage went 12/28 → 24/28 modules, and M4 testing surfaced + fixed three more real bugs (RBAC `user*` over-grant, local-storage Windows path traversal, mail cleartext SMTP default). CI workflow added (race detector + live Postgres + TS client). Remaining M4: stress-test gate + an enforced coverage threshold.
 
@@ -166,7 +166,7 @@ hardened and complete:
 - **Image processing** — `framework/storage/image.go`: resize variants, WebP, EXIF strip, lazy generation (local + S3).
 - **Two-factor auth** — TOTP in `framework/auth`.
 - **Per-user rate limiting** — current limiter is IP-based only.
-- **Redis session driver** — `framework/session/drivers/redis.go`.
+- ~~**Redis session driver**~~ — ✅ shipped: `framework/session/drivers/redis.go` (JSON-encoded, TTL-refreshing, outage-safe not-found semantics, tested).
 - **Broadcast queue** — offload WebSocket fan-out to the job queue.
 - **OpenAPI generation** — Swagger from routes + structs.
 - **GraphQL layer** — optional `framework/graphql`.

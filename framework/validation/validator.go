@@ -2,6 +2,18 @@
 //
 // Rules are declared as `validate:"required,min=3,max=255,email"` struct tags.
 // The validator is allocation-light: rule lists are cached per type.
+//
+// Failure messages can be customized at two levels:
+//
+//   - Per validator: v.SetMessage("min", "{field} needs at least {param} characters")
+//   - Per field, via a `validate_msg` struct tag of comma-separated
+//     rule=message pairs: `validate_msg:"required=Please enter your name"`.
+//     Because pairs are comma-separated, messages themselves must not
+//     contain commas.
+//
+// Field-tag messages take precedence over SetMessage overrides, which take
+// precedence over the built-in English messages. Templates may use the
+// {field} and {param} placeholders.
 package validation
 
 import (
@@ -11,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -42,6 +55,13 @@ type Validator struct {
 	cache    sync.Map // map[reflect.Type][]fieldRule
 	customs  map[string]RuleFunc
 	customMu sync.RWMutex
+
+	// messages holds validator-level message overrides keyed by rule name
+	// (set via SetMessage). It is copy-on-write behind an atomic pointer so
+	// concurrent validations never race with SetMessage, and — when no
+	// overrides are set — the failure path pays only a single nil check.
+	messages   atomic.Pointer[map[string]string]
+	messagesMu sync.Mutex // serializes SetMessage writers
 }
 
 // RuleFunc is a custom validation rule. It returns an error message on failure, or "".
@@ -63,6 +83,59 @@ func (v *Validator) Register(name string, fn RuleFunc) {
 	v.customMu.Lock()
 	v.customs[name] = fn
 	v.customMu.Unlock()
+}
+
+// SetMessage overrides the built-in failure message for a rule on this
+// Validator. The template may contain the placeholders {field} (the field
+// name, e.g. "email" or "address.city") and {param} (the rule parameter,
+// e.g. "3" for min=3):
+//
+//	v.SetMessage("min", "{field} must be at least {param} characters")
+//
+// SetMessage applies to built-in and custom (Register-ed) rules alike.
+// Per-field `validate_msg` struct tags take precedence over SetMessage.
+// It is safe to call concurrently with Validate, but is intended for
+// startup-time configuration.
+func (v *Validator) SetMessage(rule, template string) {
+	v.messagesMu.Lock()
+	defer v.messagesMu.Unlock()
+	old := v.messages.Load()
+	next := make(map[string]string, 1)
+	if old != nil {
+		next = make(map[string]string, len(*old)+1)
+		for k, val := range *old {
+			next[k] = val
+		}
+	}
+	next[rule] = template
+	v.messages.Store(&next)
+}
+
+// resolveMessage applies message overrides to a rule failure: the field's
+// `validate_msg` tag wins, then validator-level SetMessage templates, then
+// the built-in message applyRule produced. fieldMsgs is nil for fields
+// without a validate_msg tag, so unconfigured validations pay only the two
+// nil checks — and only on the failure path.
+func (v *Validator) resolveMessage(builtin string, r parsedRule, field string, fieldMsgs map[string]string) string {
+	if fieldMsgs != nil {
+		if t, ok := fieldMsgs[r.name]; ok {
+			return renderMessage(t, field, r.param)
+		}
+	}
+	if m := v.messages.Load(); m != nil {
+		if t, ok := (*m)[r.name]; ok {
+			return renderMessage(t, field, r.param)
+		}
+	}
+	return builtin
+}
+
+// renderMessage substitutes the {field} and {param} placeholders in a
+// message template.
+func renderMessage(template, field, param string) string {
+	template = strings.ReplaceAll(template, "{field}", field)
+	template = strings.ReplaceAll(template, "{param}", param)
+	return template
 }
 
 // Validate validates s (a struct pointer) against its `validate` tags.
@@ -89,7 +162,7 @@ func (v *Validator) ValidateMap(data map[string]any, rules Rules) Errors {
 		parsed := parseRuleString(ruleStr)
 		for _, r := range parsed {
 			if msg := v.applyRule(r, val); msg != "" {
-				errs.Add(field, msg)
+				errs.Add(field, v.resolveMessage(msg, r, field, nil))
 			}
 		}
 	}
@@ -132,7 +205,7 @@ func (v *Validator) validateStruct(rv reflect.Value, errs Errors, prefix string)
 		fieldName := prefix + fr.name
 		for _, r := range fr.rules {
 			if msg := v.applyRule(r, fv.Interface()); msg != "" {
-				errs.Add(fieldName, msg)
+				errs.Add(fieldName, v.resolveMessage(msg, r, fieldName, fr.msgs))
 			}
 		}
 	}
@@ -203,6 +276,10 @@ type fieldRule struct {
 	index int
 	name  string
 	rules []parsedRule
+	// msgs holds per-field message overrides from the `validate_msg` tag,
+	// keyed by rule name. nil when the tag is absent, so the common case
+	// costs a single nil check on the failure path.
+	msgs map[string]string
 }
 
 // parsedRule is one rule with its parameter pre-parsed at cache-build time so
@@ -246,9 +323,38 @@ func buildFieldRules(rt reflect.Type) []fieldRule {
 			index: i,
 			name:  name,
 			rules: parseRuleString(tag),
+			msgs:  parseMsgTag(f.Tag.Get("validate_msg")),
 		})
 	}
 	return result
+}
+
+// parseMsgTag parses a `validate_msg` struct tag: comma-separated
+// rule=message pairs, e.g.
+//
+//	validate_msg:"required=Please enter your name,min=Name is too short"
+//
+// Because pairs are comma-separated, messages must not contain commas.
+// Messages may use the {field} and {param} placeholders. It is parsed once
+// per struct type at cache-build time; returns nil when the tag is empty so
+// the failure path can skip overrides with a nil check.
+func parseMsgTag(tag string) map[string]string {
+	if tag == "" {
+		return nil
+	}
+	var m map[string]string
+	for _, pair := range strings.Split(tag, ",") {
+		pair = strings.TrimSpace(pair)
+		eq := strings.Index(pair, "=")
+		if eq <= 0 {
+			continue // malformed pair (no "=" or empty rule name) — ignore
+		}
+		if m == nil {
+			m = make(map[string]string)
+		}
+		m[strings.TrimSpace(pair[:eq])] = pair[eq+1:]
+	}
+	return m
 }
 
 func parseRuleString(s string) []parsedRule {
