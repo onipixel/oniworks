@@ -136,12 +136,15 @@ func (s *SMTPTransport) Send(msg *Message) error {
 		if ct == "" {
 			ct = "application/octet-stream"
 		}
-		if a.inline {
-			gm.EmbedReader(a.name, a.reader, gomail.WithFileEncoding(gomail.EncodingB64))
-		} else {
-			gm.AttachReader(a.name, a.reader, gomail.WithFileEncoding(gomail.EncodingB64))
+		fileOpts := []gomail.FileOption{
+			gomail.WithFileEncoding(gomail.EncodingB64),
+			gomail.WithFileContentType(gomail.ContentType(ct)),
 		}
-		_ = ct
+		if a.inline {
+			gm.EmbedReader(a.name, a.reader, fileOpts...)
+		} else {
+			gm.AttachReader(a.name, a.reader, fileOpts...)
+		}
 	}
 	for k, v := range msg.headers {
 		gm.SetGenHeader(gomail.Header(k), v)
@@ -151,7 +154,11 @@ func (s *SMTPTransport) Send(msg *Message) error {
 	if err != nil {
 		return err
 	}
-	if err := client.DialAndSend(gm); err != nil {
+	ctx := msg.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := client.DialAndSendWithContext(ctx, gm); err != nil {
 		return fmt.Errorf("mail: send: %w", err)
 	}
 	return nil
@@ -210,7 +217,9 @@ type Message struct {
 	text    string
 	headers map[string]string
 	attachments []attachment
+	closers []io.Closer // resources (e.g. attached files) closed after Send
 	ctx     context.Context
+	err     error // first builder error; returned by Send instead of sending
 }
 
 type attachment struct {
@@ -272,28 +281,34 @@ func (m *Message) View(tmplName string, data any) *Message {
 	m.mailer.tmplMu.RUnlock()
 
 	if t == nil {
-		m.html = fmt.Sprintf("<p>Template engine not loaded. Template: %s</p>", tmplName)
+		m.fail(fmt.Errorf("mail: template engine not loaded (call LoadTemplates before View(%q))", tmplName))
 		return m
 	}
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, tmplName, data); err != nil {
-		m.html = fmt.Sprintf("<p>Template error: %v</p>", err)
+		// Record the error instead of putting internal diagnostics in the body
+		// and mailing them to the recipient. Send() will return it.
+		m.fail(fmt.Errorf("mail: render template %q: %w", tmplName, err))
 		return m
 	}
 	m.html = buf.String()
 	return m
 }
 
-// Attach adds a file attachment by path.
+// Attach adds a file attachment by path. If the file cannot be opened the
+// error is recorded and returned by Send() — the mail is never silently sent
+// without its attachment. The file is closed after Send.
 func (m *Message) Attach(path string) *Message {
 	f, err := os.Open(path)
 	if err != nil {
+		m.fail(fmt.Errorf("mail: attach %q: %w", path, err))
 		return m
 	}
 	m.attachments = append(m.attachments, attachment{
 		name:   filepath.Base(path),
 		reader: f,
 	})
+	m.closers = append(m.closers, f)
 	return m
 }
 
@@ -303,8 +318,13 @@ func (m *Message) AttachReader(name string, r io.Reader) *Message {
 	return m
 }
 
-// Header adds a custom email header.
+// Header adds a custom email header. Keys or values containing CR/LF are
+// rejected (recorded as an error returned by Send) to block header injection.
 func (m *Message) Header(key, value string) *Message {
+	if strings.ContainsAny(key, "\r\n") || strings.ContainsAny(value, "\r\n") {
+		m.fail(fmt.Errorf("mail: header %q contains CR/LF (header injection blocked)", key))
+		return m
+	}
 	if m.headers == nil {
 		m.headers = make(map[string]string)
 	}
@@ -312,10 +332,37 @@ func (m *Message) Header(key, value string) *Message {
 	return m
 }
 
-// Send delivers the message via the configured transport.
+// fail records the first builder error; Send returns it instead of sending.
+func (m *Message) fail(err error) {
+	if m.err == nil {
+		m.err = err
+	}
+}
+
+// Err returns the first error recorded while building the message, if any.
+func (m *Message) Err() error { return m.err }
+
+// Send delivers the message via the configured transport. Any error recorded
+// while building the message (template failure, unreadable attachment, invalid
+// header) aborts the send and is returned instead.
 func (m *Message) Send() error {
+	defer func() {
+		for _, c := range m.closers {
+			_ = c.Close()
+		}
+		m.closers = nil
+	}()
+
+	if m.err != nil {
+		return m.err
+	}
 	if len(m.to) == 0 {
 		return fmt.Errorf("mail: no recipients")
+	}
+	if m.ctx != nil {
+		if err := m.ctx.Err(); err != nil {
+			return fmt.Errorf("mail: %w", err)
+		}
 	}
 	if err := m.mailer.transport.Send(m); err != nil {
 		return err
@@ -334,10 +381,17 @@ func (m *Mailer) NewMessage(ctx context.Context) *Message {
 func dialSMTP(cfg Config) (*gomail.Client, error) {
 	opts := []gomail.Option{
 		gomail.WithPort(cfg.Port),
-		gomail.WithSMTPAuth(gomail.SMTPAuthPlain),
-		gomail.WithUsername(cfg.Username),
-		gomail.WithPassword(cfg.Password),
 		gomail.WithTimeout(cfg.Timeout),
+	}
+	// Only authenticate when credentials are configured; forcing AUTH PLAIN
+	// with an empty username breaks servers that accept unauthenticated mail
+	// (e.g. local relays and dev catchers like Mailpit).
+	if cfg.Username != "" {
+		opts = append(opts,
+			gomail.WithSMTPAuth(gomail.SMTPAuthPlain),
+			gomail.WithUsername(cfg.Username),
+			gomail.WithPassword(cfg.Password),
+		)
 	}
 
 	switch strings.ToLower(cfg.Encryption) {

@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"reflect"
 	"strings"
@@ -60,7 +61,7 @@ func loadHasMany(ctx context.Context, db *DB, rv reflect.Value, isSlice bool, re
 		db.grammar.QuoteIdent(rel.foreignKey),
 		placeholders,
 	)
-	query = normalizePH(db, query, len(args))
+	query = translatePlaceholders(db.driver, query)
 
 	rows, err := db.queryContext(ctx, query, args...)
 	if err != nil {
@@ -87,12 +88,12 @@ func loadBelongsTo(ctx context.Context, db *DB, rv reflect.Value, isSlice bool, 
 		return fmt.Errorf("database: BelongsTo: foreign key %q not found on parent", rel.foreignKey)
 	}
 
-	// Collect FK values
+	// Collect FK values (normalized so an int FK matches an int64 PK)
 	var fkVals []any
 	fkSet := make(map[any]bool)
 	iter := sliceOrOne(rv, isSlice)
 	for _, elem := range iter {
-		fkVal := elem.FieldByIndex(fkIdx).Interface()
+		fkVal := normalizeRelKey(elem.FieldByIndex(fkIdx).Interface())
 		if !fkSet[fkVal] {
 			fkSet[fkVal] = true
 			fkVals = append(fkVals, fkVal)
@@ -111,7 +112,7 @@ func loadBelongsTo(ctx context.Context, db *DB, rv reflect.Value, isSlice bool, 
 		db.grammar.QuoteIdent(pkCol),
 		placeholders,
 	)
-	query = normalizePH(db, query, len(args))
+	query = translatePlaceholders(db.driver, query)
 
 	rows, err := db.queryContext(ctx, query, args...)
 	if err != nil {
@@ -146,7 +147,7 @@ func loadManyToMany(ctx context.Context, db *DB, rv reflect.Value, isSlice bool,
 		db.grammar.QuoteIdent(rel.joinKey),
 		placeholders,
 	)
-	query = normalizePH(db, query, len(args))
+	query = translatePlaceholders(db.driver, query)
 
 	rows, err := db.queryContext(ctx, query, args...)
 	if err != nil {
@@ -201,80 +202,76 @@ func inPlaceholders(vals []any) (string, []any) {
 	return strings.Join(ph, ", "), vals
 }
 
-func normalizePH(db *DB, query string, _ int) string {
-	if db.driver != DriverPostgres {
-		return query
+// normalizeRelKey coerces integer relation-key values to int64 so a parent FK
+// declared as int matches a related PK declared as int64 (and vice versa).
+// Strings and all other types are returned unchanged.
+func normalizeRelKey(v any) any {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case int32:
+		return int64(n)
+	case int16:
+		return int64(n)
+	case int8:
+		return int64(n)
+	case uint:
+		return int64(n)
+	case uint64:
+		return int64(n)
+	case uint32:
+		return int64(n)
+	case uint16:
+		return int64(n)
+	case uint8:
+		return int64(n)
 	}
-	var sb strings.Builder
-	n := 0
-	for _, ch := range query {
-		if ch == '?' {
-			n++
-			sb.WriteString(fmt.Sprintf("$%d", n))
-		} else {
-			sb.WriteRune(ch)
-		}
-	}
-	return sb.String()
+	return v
 }
 
-func buildFKMap(rows interface{ Next() bool; Columns() ([]string, error); Scan(...any) error; Err() error; Close() error }, fkCol string, elemType reflect.Type) (map[any][]reflect.Value, error) {
+func buildFKMap(rows *sql.Rows, fkCol string, elemType reflect.Type) (map[any][]reflect.Value, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
+	// Resolve struct metadata and scan targets once per result set, not per row.
+	info := getStructInfo(reflect.New(elemType).Interface())
+	binder := newRowBinder(cols, elemType, info)
+	fkIdx, hasFK := info.fields[fkCol]
 	result := make(map[any][]reflect.Value)
 	for rows.Next() {
 		elem := reflect.New(elemType).Elem()
-		info := getStructInfo(reflect.New(elemType).Interface())
-		ptrs := make([]any, len(cols))
-		for i, col := range cols {
-			idx, ok := info.fields[col]
-			if !ok {
-				var discard any
-				ptrs[i] = &discard
-				continue
-			}
-			ptrs[i] = elem.FieldByIndex(idx).Addr().Interface()
-		}
-		if err := rows.Scan(ptrs...); err != nil {
+		// The nullable scanners tolerate NULL columns in related rows (a raw
+		// field address would fail the whole load on the first NULL).
+		if err := rows.Scan(binder.bind(elem)...); err != nil {
 			return nil, err
 		}
-		// Get FK value
-		fkIdx, ok := info.fields[fkCol]
 		var fkVal any
-		if ok {
-			fkVal = elem.FieldByIndex(fkIdx).Interface()
+		if hasFK {
+			fkVal = normalizeRelKey(elem.FieldByIndex(fkIdx).Interface())
 		}
 		result[fkVal] = append(result[fkVal], elem)
 	}
 	return result, rows.Err()
 }
 
-func buildPKMap(rows interface{ Next() bool; Columns() ([]string, error); Scan(...any) error; Err() error; Close() error }, pkCol string, elemType reflect.Type) (map[any]reflect.Value, error) {
+func buildPKMap(rows *sql.Rows, pkCol string, elemType reflect.Type) (map[any]reflect.Value, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[any]reflect.Value)
 	info := getStructInfo(reflect.New(elemType).Interface())
+	binder := newRowBinder(cols, elemType, info)
+	pkIdx := info.fields[pkCol]
+	result := make(map[any]reflect.Value)
 	for rows.Next() {
 		elem := reflect.New(elemType).Elem()
-		ptrs := make([]any, len(cols))
-		for i, col := range cols {
-			idx, ok := info.fields[col]
-			if !ok {
-				var discard any
-				ptrs[i] = &discard
-				continue
-			}
-			ptrs[i] = elem.FieldByIndex(idx).Addr().Interface()
-		}
-		if err := rows.Scan(ptrs...); err != nil {
+		if err := rows.Scan(binder.bind(elem)...); err != nil {
 			return nil, err
 		}
-		pkIdx := info.fields[pkCol]
-		pkVal := elem.FieldByIndex(pkIdx).Interface()
+		pkVal := normalizeRelKey(elem.FieldByIndex(pkIdx).Interface())
 		result[pkVal] = elem
 	}
 	return result, rows.Err()
@@ -282,7 +279,7 @@ func buildPKMap(rows interface{ Next() bool; Columns() ([]string, error); Scan(.
 
 func assignHasMany(rv reflect.Value, isSlice bool, info *structInfo, rel relationDef, related map[any][]reflect.Value) {
 	for _, elem := range sliceOrOne(rv, isSlice) {
-		pk := elem.FieldByIndex(info.pkIndex).Interface()
+		pk := normalizeRelKey(elem.FieldByIndex(info.pkIndex).Interface())
 		rows, ok := related[pk]
 		if !ok {
 			continue
@@ -303,7 +300,7 @@ func assignHasMany(rv reflect.Value, isSlice bool, info *structInfo, rel relatio
 
 func assignBelongsTo(rv reflect.Value, isSlice bool, info *structInfo, rel relationDef, fkIdx []int, related map[any]reflect.Value) {
 	for _, elem := range sliceOrOne(rv, isSlice) {
-		fkVal := elem.FieldByIndex(fkIdx).Interface()
+		fkVal := normalizeRelKey(elem.FieldByIndex(fkIdx).Interface())
 		relRow, ok := related[fkVal]
 		if !ok {
 			continue

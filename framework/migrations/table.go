@@ -22,6 +22,22 @@ func newTable(name, driver string) *Table {
 	return &Table{name: name, driver: driver}
 }
 
+// quoteIdent wraps an identifier (table, column, or index name) in the
+// dialect's quote characters, doubling any embedded quote characters so a
+// crafted name cannot break out of the quoting.
+func quoteIdent(driver, name string) string {
+	if driver == "postgres" {
+		return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+	}
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}
+
+// escapeStringLiteral doubles single quotes so a string can be embedded in a
+// SQL single-quoted literal (used for Default values).
+func escapeStringLiteral(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
 // ─────────────────────────── Column shortcuts ──────────────────────
 
 // ID adds a "id" BIGINT primary key (auto-increment for MySQL, BIGSERIAL for Postgres).
@@ -115,11 +131,7 @@ func (t *Table) createSQL() string {
 		}
 		lines = append(lines, line)
 		if c.pk {
-			if t.driver == "postgres" {
-				pks = append(pks, `"`+c.name+`"`)
-			} else {
-				pks = append(pks, "`"+c.name+"`")
-			}
+			pks = append(pks, quoteIdent(t.driver, c.name))
 		}
 	}
 
@@ -127,10 +139,27 @@ func (t *Table) createSQL() string {
 		lines = append(lines, fmt.Sprintf("  PRIMARY KEY (%s)", strings.Join(pks, ", ")))
 	}
 
-	if t.driver == "postgres" {
-		return fmt.Sprintf("CREATE TABLE IF NOT EXISTS \"%s\" (\n%s\n)", t.name, strings.Join(lines, ",\n"))
+	if t.driver != "postgres" {
+		// Postgres renders foreign keys inline (REFERENCES on the column
+		// definition); MySQL only enforces FKs declared as table-level
+		// constraints, so emit them here to keep both dialects in sync.
+		for _, c := range t.cols {
+			if c.fkTable == "" {
+				continue
+			}
+			fk := fmt.Sprintf("  FOREIGN KEY (%s) REFERENCES %s(%s)",
+				quoteIdent(t.driver, c.name), quoteIdent(t.driver, c.fkTable), quoteIdent(t.driver, c.fkCol))
+			if c.fkOnDelete != "" {
+				fk += " ON DELETE " + c.fkOnDelete
+			}
+			lines = append(lines, fk)
+		}
 	}
-	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS `%s` (\n%s\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci", t.name, strings.Join(lines, ",\n"))
+
+	if t.driver == "postgres" {
+		return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (\n%s\n)", quoteIdent(t.driver, t.name), strings.Join(lines, ",\n"))
+	}
+	return fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (\n%s\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci", quoteIdent(t.driver, t.name), strings.Join(lines, ",\n"))
 }
 
 func (t *Table) indexSQL() []string {
@@ -141,18 +170,14 @@ func (t *Table) indexSQL() []string {
 		if idx.unique {
 			u = "UNIQUE "
 		}
+		qc := make([]string, len(idx.cols))
+		for i, c := range idx.cols {
+			qc[i] = quoteIdent(t.driver, c)
+		}
 		if t.driver == "postgres" {
-			qc := make([]string, len(idx.cols))
-			for i, c := range idx.cols {
-				qc[i] = `"` + c + `"`
-			}
-			stmts = append(stmts, fmt.Sprintf(`CREATE %sINDEX IF NOT EXISTS "%s" ON "%s" (%s)`, u, name, t.name, strings.Join(qc, ", ")))
+			stmts = append(stmts, fmt.Sprintf(`CREATE %sINDEX IF NOT EXISTS %s ON %s (%s)`, u, quoteIdent(t.driver, name), quoteIdent(t.driver, t.name), strings.Join(qc, ", ")))
 		} else {
-			qc := make([]string, len(idx.cols))
-			for i, c := range idx.cols {
-				qc[i] = "`" + c + "`"
-			}
-			stmts = append(stmts, fmt.Sprintf("CREATE %sINDEX `%s` ON `%s` (%s)", u, name, t.name, strings.Join(qc, ", ")))
+			stmts = append(stmts, fmt.Sprintf("CREATE %sINDEX %s ON %s (%s)", u, quoteIdent(t.driver, name), quoteIdent(t.driver, t.name), strings.Join(qc, ", ")))
 		}
 	}
 	return stmts
@@ -194,11 +219,12 @@ func (c *Column) NotNullable() *Column { c.nullable = false; return c }
 // Unique adds a unique constraint.
 func (c *Column) Unique() *Column { c.unique = true; return c }
 
-// Default sets a default value.
+// Default sets a default value. String values are rendered as single-quoted
+// SQL literals with embedded single quotes doubled.
 func (c *Column) Default(v any) *Column {
 	switch val := v.(type) {
 	case string:
-		c.def = "'" + val + "'"
+		c.def = "'" + escapeStringLiteral(val) + "'"
 	case bool:
 		if val {
 			c.def = "TRUE"
@@ -219,7 +245,7 @@ func (c *Column) OnDelete(action string) *Column { c.fkOnDelete = action; return
 
 func (c *Column) toPostgresSQL() string {
 	var sb strings.Builder
-	sb.WriteString(`"` + c.name + `" `)
+	sb.WriteString(quoteIdent("postgres", c.name) + " ")
 	if c.autoIncr {
 		sb.WriteString("BIGSERIAL")
 	} else {
@@ -235,7 +261,7 @@ func (c *Column) toPostgresSQL() string {
 		sb.WriteString(" DEFAULT " + c.def)
 	}
 	if c.fkTable != "" {
-		sb.WriteString(fmt.Sprintf(` REFERENCES "%s"("%s")`, c.fkTable, c.fkCol))
+		sb.WriteString(fmt.Sprintf(" REFERENCES %s(%s)", quoteIdent("postgres", c.fkTable), quoteIdent("postgres", c.fkCol)))
 		if c.fkOnDelete != "" {
 			sb.WriteString(" ON DELETE " + c.fkOnDelete)
 		}
@@ -243,9 +269,11 @@ func (c *Column) toPostgresSQL() string {
 	return sb.String()
 }
 
+// toMySQLSQL renders the column definition only; foreign keys are emitted as
+// table-level constraints by Table.createSQL (MySQL ignores inline REFERENCES).
 func (c *Column) toMySQLSQL() string {
 	var sb strings.Builder
-	sb.WriteString("`" + c.name + "` ")
+	sb.WriteString(quoteIdent("mysql", c.name) + " ")
 	sb.WriteString(myColType(c))
 	if c.autoIncr {
 		sb.WriteString(" AUTO_INCREMENT")

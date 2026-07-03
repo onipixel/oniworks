@@ -28,9 +28,14 @@ func NewVectorClock(nodeID string) *VectorClock {
 
 // Tick increments this node's local time and returns a new ClockValue.
 // Call before every local write.
+//
+// The counter increment happens UNDER the lock: if it were fetched outside,
+// two concurrent Ticks could apply their map writes in the opposite order of
+// their counter values, regressing clocks[nodeID] and snapshotting a vector
+// older than an already-issued ClockValue.
 func (vc *VectorClock) Tick() ClockValue {
-	ts := atomic.AddUint64(&vc.localTS, 1)
 	vc.mu.Lock()
+	ts := atomic.AddUint64(&vc.localTS, 1)
 	vc.clocks[vc.nodeID] = ts
 	snap := vc.snapshot()
 	vc.mu.Unlock()

@@ -13,6 +13,11 @@ import (
 const presencePrefix = "oni:presence:"
 const presenceTTL = 5 * time.Minute
 
+// presenceRefreshInterval is how often the hub re-extends presence TTLs for
+// active connections. It must be comfortably below presenceTTL so a live
+// connection's presence never lapses between refreshes.
+const presenceRefreshInterval = presenceTTL / 2
+
 // PresenceInfo is the data stored per-member in a presence channel.
 type PresenceInfo struct {
 	UserID int64          `json:"user_id"`

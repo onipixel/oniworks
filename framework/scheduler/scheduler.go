@@ -27,12 +27,14 @@ type Job struct {
 
 // Scheduler manages cron-based scheduled tasks.
 type Scheduler struct {
-	mu      sync.Mutex
-	cron    *cron.Cron
-	jobs    []*Job
-	logger  *slog.Logger
-	ctx     context.Context
-	cancel  context.CancelFunc
+	mu          sync.Mutex
+	cron        *cron.Cron
+	jobs        []*Job
+	logger      *slog.Logger
+	ctx         context.Context
+	cancel      context.CancelFunc
+	started     bool
+	stopTimeout time.Duration
 }
 
 // New creates a Scheduler. Start must be called to begin processing.
@@ -43,21 +45,40 @@ func New(logger ...*slog.Logger) *Scheduler {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{
-		cron:   cron.New(cron.WithSeconds()),
-		logger: log,
-		ctx:    ctx,
-		cancel: cancel,
+		cron:        cron.New(cron.WithSeconds()),
+		logger:      log,
+		ctx:         ctx,
+		cancel:      cancel,
+		stopTimeout: 30 * time.Second,
 	}
 }
 
+// WithStopTimeout sets how long Stop waits for in-flight jobs to finish
+// before cancelling their contexts (default 30s).
+func (s *Scheduler) WithStopTimeout(d time.Duration) *Scheduler {
+	s.mu.Lock()
+	s.stopTimeout = d
+	s.mu.Unlock()
+	return s
+}
+
 // Every schedules fn using a cron expression (supports seconds: "*/5 * * * * *").
+// It may be called before or after Start: jobs added after Start are registered
+// with the running cron engine immediately.
 //
 //	s.Every("0 * * * * *", "hourly-cleanup", func(ctx context.Context) error { ... })
 func (s *Scheduler) Every(expr, name string, fn func(ctx context.Context) error) *Job {
 	j := &Job{name: name, schedule: expr, fn: fn, timeout: 5 * time.Minute}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.jobs = append(s.jobs, j)
-	s.mu.Unlock()
+	if s.started {
+		// The engine is already running: register now, otherwise the job would
+		// silently never fire.
+		if err := s.register(j); err != nil {
+			s.logger.Error("scheduler: failed to register job added after Start", "name", name, "schedule", expr, "error", err)
+		}
+	}
 	return j
 }
 
@@ -84,28 +105,58 @@ func (j *Job) WithTimeout(d time.Duration) *Job {
 	return j
 }
 
-// Start registers all jobs and starts the cron engine.
+// Start registers all jobs and starts the cron engine. Calling Start more
+// than once is a no-op.
 func (s *Scheduler) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, j := range s.jobs {
-		job := j // capture
-		_, err := s.cron.AddFunc(job.schedule, func() {
-			s.run(job)
-		})
-		if err != nil {
-			return fmt.Errorf("scheduler: register %q (%s): %w", job.name, job.schedule, err)
-		}
-		s.logger.Info("scheduler: registered job", "name", job.name, "schedule", job.schedule)
+	if s.started {
+		return nil
 	}
+	for _, j := range s.jobs {
+		if err := s.register(j); err != nil {
+			return err
+		}
+	}
+	s.started = true
 	s.cron.Start()
 	return nil
 }
 
-// Stop waits for running jobs to finish and halts the cron engine.
+// register adds a job to the cron engine. Caller must hold s.mu.
+func (s *Scheduler) register(j *Job) error {
+	job := j // capture
+	_, err := s.cron.AddFunc(job.schedule, func() {
+		s.run(job)
+	})
+	if err != nil {
+		return fmt.Errorf("scheduler: register %q (%s): %w", job.name, job.schedule, err)
+	}
+	s.logger.Info("scheduler: registered job", "name", job.name, "schedule", job.schedule)
+	return nil
+}
+
+// Stop halts scheduling of new runs and waits — up to the stop timeout
+// (default 30s, see WithStopTimeout) — for in-flight jobs to finish before
+// cancelling their contexts. The returned context completes once all running
+// jobs have returned.
 func (s *Scheduler) Stop() context.Context {
+	s.mu.Lock()
+	timeout := s.stopTimeout
+	s.mu.Unlock()
+
+	// Stop the cron engine first so no new runs begin; its context completes
+	// when all in-flight jobs have finished.
+	stopCtx := s.cron.Stop()
+	select {
+	case <-stopCtx.Done():
+	case <-time.After(timeout):
+		s.logger.Warn("scheduler: stop timeout elapsed, cancelling running jobs", "timeout", timeout)
+	}
+	// Only now cancel job contexts: on the happy path everything has already
+	// finished; on timeout this force-cancels stragglers.
 	s.cancel()
-	return s.cron.Stop()
+	return stopCtx
 }
 
 func (s *Scheduler) run(j *Job) {

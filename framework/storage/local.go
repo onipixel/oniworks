@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -53,13 +54,28 @@ func (l *Local) Put(_ context.Context, path string, r io.Reader, _ ...PutOptions
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return fmt.Errorf("storage/local: mkdir: %w", err)
 	}
-	f, err := os.Create(dst)
+	// Write to a temp file in the same directory, then rename into place, so a
+	// crash mid-write never leaves a corrupt partial file at the destination.
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".oniworks-put-*")
 	if err != nil {
-		return fmt.Errorf("storage/local: create: %w", err)
+		return fmt.Errorf("storage/local: create temp: %w", err)
 	}
-	defer f.Close()
-	if _, err := io.Copy(f, r); err != nil {
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := io.Copy(tmp, r); err != nil {
+		cleanup()
 		return fmt.Errorf("storage/local: write: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("storage/local: close temp: %w", err)
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("storage/local: rename into place: %w", err)
 	}
 	return nil
 }
@@ -104,9 +120,15 @@ func (l *Local) URL(path string) string {
 	return l.baseURL + "/" + strings.TrimLeft(filepath.ToSlash(path), "/")
 }
 
-// SignedURL is not meaningful for local disk; returns a plain URL.
-func (l *Local) SignedURL(_ context.Context, path string, _ time.Duration) (string, error) {
-	return l.URL(path), nil
+// ErrSignedURLUnsupported is returned by drivers that cannot produce
+// pre-signed URLs.
+var ErrSignedURLUnsupported = errors.New("storage: signed URLs are not supported by this driver")
+
+// SignedURL is not supported for local disk. It returns
+// ErrSignedURLUnsupported rather than silently handing back a permanent,
+// unsigned URL that callers would mistakenly treat as access-controlled.
+func (l *Local) SignedURL(_ context.Context, _ string, _ time.Duration) (string, error) {
+	return "", fmt.Errorf("storage/local: %w", ErrSignedURLUnsupported)
 }
 
 func (l *Local) List(_ context.Context, prefix string) ([]string, error) {
@@ -148,6 +170,22 @@ func (l *Local) Copy(ctx context.Context, src, dst string) error {
 }
 
 func (l *Local) Move(ctx context.Context, src, dst string) error {
+	srcAbs, err := l.abs(src)
+	if err != nil {
+		return err
+	}
+	dstAbs, err := l.abs(dst)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dstAbs), 0o755); err != nil {
+		return fmt.Errorf("storage/local: mkdir: %w", err)
+	}
+	// Fast path: an atomic rename. Fall back to copy+delete only if rename
+	// fails (e.g. across filesystems/devices).
+	if err := os.Rename(srcAbs, dstAbs); err == nil {
+		return nil
+	}
 	if err := l.Copy(ctx, src, dst); err != nil {
 		return err
 	}

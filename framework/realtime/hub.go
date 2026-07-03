@@ -6,11 +6,24 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/onipixel/oniworks/framework/memory"
 )
+
+// broadcastTopicPrefix is the Oni Memory pub/sub prefix for cross-node
+// broadcasts. It MUST be dotted: the pub/sub matcher splits topics on "." and a
+// trailing "**" only matches when the prefix segments line up. A colon-delimited
+// prefix ("oni:broadcast:") is a single dotless segment that "oni.broadcast.**"
+// can never match, which silently kills cross-node broadcast.
+const broadcastTopicPrefix = "oni.broadcast."
+
+// broadcastTopicPattern subscribes to all cross-node broadcast topics.
+const broadcastTopicPattern = "oni.broadcast.**"
 
 // ConnectHandler is called after a WebSocket connection is established and authenticated.
 type ConnectHandler func(c *Conn) error
@@ -54,6 +67,10 @@ type Hub struct {
 	buffer   *EventBuffer
 	presence *PresenceManager
 
+	// upgrader is per-Hub so its CheckOrigin can't be mutated on a shared global
+	// (which raced between hubs and, by default, allowed all origins → CSWSH).
+	upgrader websocket.Upgrader
+
 	mu    sync.RWMutex
 	conns map[string]*Conn // connID → *Conn
 
@@ -62,7 +79,7 @@ type Hub struct {
 	presencePatterns   []string
 
 	// memorySub is the cancel function for our Oni Memory subscription.
-	// Hub subscribes to "oni:broadcast:*" to receive cross-node events.
+	// Hub subscribes to "oni.broadcast.**" to receive cross-node events.
 	memorySub func()
 
 	ctx    context.Context
@@ -82,6 +99,15 @@ func New(opts Options) *Hub {
 		opts.EventBufferAge = 2 * time.Minute
 	}
 
+	// Per-Hub upgrader with an explicit origin policy. If no CheckOrigin is
+	// configured we DENY cross-origin upgrades by default (same-origin only)
+	// rather than the gorilla default of allowing everything — that default is a
+	// cross-site WebSocket hijacking (CSWSH) footgun.
+	checkOrigin := opts.CheckOrigin
+	if checkOrigin == nil {
+		checkOrigin = sameOriginCheck
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Hub{
 		opts:     opts,
@@ -92,19 +118,81 @@ func New(opts Options) *Hub {
 		ctx:      ctx,
 		cancel:   cancel,
 		logger:   opts.Logger,
+		upgrader: websocket.Upgrader{
+			ReadBufferSize:  4096,
+			WriteBufferSize: 4096,
+			CheckOrigin:     checkOrigin,
+		},
 	}
 
 	if opts.Memory != nil {
 		h.presence = newPresenceManager(opts.Memory)
 		// Subscribe to cross-node broadcasts from peer nodes
-		h.memorySub = opts.Memory.Subscribe("oni:broadcast:**", h.handleRemoteBroadcast)
-	}
-
-	if opts.CheckOrigin != nil {
-		upgrader.CheckOrigin = opts.CheckOrigin
+		h.memorySub = opts.Memory.Subscribe(broadcastTopicPattern, h.handleRemoteBroadcast)
+		// Keep long-lived connections' presence alive: without periodic Refresh
+		// their presence entries expire after presenceTTL and they silently
+		// vanish from Members/RoomSize while still connected.
+		go h.presenceRefreshLoop()
 	}
 
 	return h
+}
+
+// presenceRefreshLoop periodically re-extends the presence TTL for every
+// presence-tracked channel each active connection is subscribed to.
+func (h *Hub) presenceRefreshLoop() {
+	ticker := time.NewTicker(presenceRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.ctx.Done():
+			return
+		case <-ticker.C:
+			h.refreshPresence()
+		}
+	}
+}
+
+// refreshPresence extends the presence TTL for all active connections' presence
+// channels. Called by presenceRefreshLoop and on every pong (see conn ping/pong).
+func (h *Hub) refreshPresence() {
+	if h.presence == nil {
+		return
+	}
+	h.mu.RLock()
+	conns := make([]*Conn, 0, len(h.conns))
+	for _, c := range h.conns {
+		conns = append(conns, c)
+	}
+	h.mu.RUnlock()
+
+	for _, c := range conns {
+		h.refreshConnPresence(c)
+	}
+}
+
+// refreshConnPresence extends the presence TTL for every presence-tracked
+// channel a single connection is subscribed to.
+func (h *Hub) refreshConnPresence(c *Conn) {
+	if h.presence == nil {
+		return
+	}
+	c.subsMu.RLock()
+	channels := make([]string, 0, len(c.subs))
+	for ch := range c.subs {
+		channels = append(channels, ch)
+	}
+	c.subsMu.RUnlock()
+
+	for _, ch := range channels {
+		for _, pattern := range h.presencePatterns {
+			route := &channelRoute{pattern: pattern, segments: parseChannelPattern(pattern)}
+			if _, matched := route.match(ch); matched {
+				h.presence.Refresh(ch, c.id)
+				break
+			}
+		}
+	}
 }
 
 // ─────────────────────────── Route registration ───────────────────
@@ -155,7 +243,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Upgrade
-	ws, err := upgrader.Upgrade(w, r, nil)
+	ws, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		h.logger.Warn("realtime: upgrade failed", "error", err)
 		return
@@ -173,6 +261,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.logger.Warn("realtime: connect hook error", "conn", conn.id, "error", err)
 			conn.sendError(err.Error())
 			h.unregister(conn)
+			// Tear the connection down: without cancelling the conn context and
+			// closing the socket, the rejected connection leaks its goroutine and
+			// the underlying websocket/file descriptor.
+			conn.cancel()
+			ws.Close()
 			return
 		}
 	}
@@ -217,7 +310,7 @@ func (h *Hub) Broadcast(channel string, payload any) error {
 	// Publish to Oni Memory for cross-node delivery
 	if h.mem != nil {
 		b, _ := e.Encode()
-		h.mem.Publish("oni:broadcast:"+channel, b)
+		h.mem.Publish(broadcastTopicPrefix+channel, b)
 	}
 	return nil
 }
@@ -231,7 +324,7 @@ func (h *Hub) BroadcastEvent(channel string, e *Event) error {
 	h.pushToChannel(channel, e)
 	if h.mem != nil {
 		b, _ := e.Encode()
-		h.mem.Publish("oni:broadcast:"+channel, b)
+		h.mem.Publish(broadcastTopicPrefix+channel, b)
 	}
 	return nil
 }
@@ -265,10 +358,10 @@ func (h *Hub) pushToChannel(channel string, e *Event) {
 
 // handleRemoteBroadcast is the Oni Memory subscription handler for cross-node broadcasts.
 func (h *Hub) handleRemoteBroadcast(topic string, payload any) {
-	// topic = "oni:broadcast:<channel>"
+	// topic = "oni.broadcast.<channel>"
 	channel := ""
-	if len(topic) > len("oni:broadcast:") {
-		channel = topic[len("oni:broadcast:"):]
+	if len(topic) > len(broadcastTopicPrefix) {
+		channel = topic[len(broadcastTopicPrefix):]
 	}
 
 	var b []byte
@@ -473,4 +566,21 @@ func (h *Hub) ConnCount() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return len(h.conns)
+}
+
+// sameOriginCheck is the default CheckOrigin: it allows requests with no Origin
+// header (non-browser clients) and requests whose Origin host matches the Host
+// header, and denies everything else. This blocks cross-site WebSocket
+// hijacking by default; production apps that serve a browser from another origin
+// should set Options.CheckOrigin explicitly.
+func sameOriginCheck(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true // non-browser client (no Origin) — allow
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }

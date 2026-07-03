@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -68,5 +69,81 @@ func TestCORSDisallowedOrigin(t *testing.T) {
 	rr := corsResult(t, CORSConfig{AllowOrigins: []string{"https://app.example"}}, "https://other.example")
 	if rr.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatal("disallowed origin must not receive an allow-origin header")
+	}
+}
+
+// corsOptions runs an OPTIONS request through CORS and reports whether the
+// wrapped handler was reached.
+func corsOptions(t *testing.T, cfg CORSConfig, origin, acrm string) (*httptest.ResponseRecorder, bool) {
+	t.Helper()
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodOptions, "/", nil)
+	req.Header.Set("Origin", origin)
+	if acrm != "" {
+		req.Header.Set("Access-Control-Request-Method", acrm)
+	}
+	c := onihttp.NewContext(rr, req, nil)
+	called := false
+	h := CORS(cfg)(func(c *onihttp.Context) error {
+		called = true
+		return c.String(http.StatusOK, "options body")
+	})
+	if err := h(c); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	return rr, called
+}
+
+// TestCORSPlainOptionsReachesHandler is the preflight-detection regression:
+// an OPTIONS request WITHOUT Access-Control-Request-Method is not a preflight
+// and must fall through to the route handler instead of being swallowed.
+func TestCORSPlainOptionsReachesHandler(t *testing.T) {
+	rr, called := corsOptions(t, CORSConfig{AllowOrigins: []string{"https://app.example"}},
+		"https://app.example", "")
+	if !called {
+		t.Fatal("plain OPTIONS (no Access-Control-Request-Method) must reach the handler")
+	}
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got status %d, want the handler's 200", rr.Code)
+	}
+}
+
+// TestCORSRealPreflightShortCircuits verifies a genuine preflight (OPTIONS +
+// Access-Control-Request-Method) is answered 204 with allow headers and does
+// not reach the handler.
+func TestCORSRealPreflightShortCircuits(t *testing.T) {
+	rr, called := corsOptions(t, CORSConfig{AllowOrigins: []string{"https://app.example"}},
+		"https://app.example", "POST")
+	if called {
+		t.Fatal("preflight must not reach the handler")
+	}
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("got status %d, want 204", rr.Code)
+	}
+	if rr.Header().Get("Access-Control-Allow-Methods") == "" {
+		t.Fatal("allowed preflight must include Access-Control-Allow-Methods")
+	}
+}
+
+// TestCORSDisallowedPreflightHasNoAllowHeaders verifies Echo semantics: a
+// preflight from a disallowed origin gets 204 but NO CORS allow headers.
+func TestCORSDisallowedPreflightHasNoAllowHeaders(t *testing.T) {
+	rr, called := corsOptions(t, CORSConfig{AllowOrigins: []string{"https://app.example"}},
+		"https://evil.example", "POST")
+	if called {
+		t.Fatal("preflight must not reach the handler")
+	}
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("got status %d, want 204", rr.Code)
+	}
+	for _, hdr := range []string{
+		"Access-Control-Allow-Origin",
+		"Access-Control-Allow-Methods",
+		"Access-Control-Allow-Headers",
+		"Access-Control-Max-Age",
+	} {
+		if got := rr.Header().Get(hdr); got != "" {
+			t.Fatalf("disallowed preflight must not emit %s (got %q)", hdr, got)
+		}
 	}
 }

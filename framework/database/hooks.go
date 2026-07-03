@@ -2,6 +2,23 @@ package database
 
 import "reflect"
 
+// Model hooks. A model opts in by implementing the matching method, e.g.
+// BeforeCreate(*DB) error. Which hooks actually fire, and where:
+//
+//   - BeforeCreate / AfterCreate — fired by Builder.Insert around the INSERT.
+//   - BeforeSave / AfterSave     — fired by Builder.Save around the UPDATE.
+//   - BeforeUpdate / AfterUpdate — fired by Builder.Save (which always takes
+//     the update path), nested inside the Save hooks:
+//     BeforeSave → BeforeUpdate → UPDATE → AfterUpdate → AfterSave.
+//     Builder.Update(Map) does NOT fire them: it operates on a column map
+//     with no model instance to call methods on.
+//   - AfterFind — fired by Builder.First (single struct) and Builder.Get
+//     (each slice element).
+//   - BeforeDelete / AfterDelete — NEVER fired automatically. Builder.Delete
+//     and ForceDelete are query-level operations with no model instance.
+//     The constants and callHook cases are kept so models compile against a
+//     stable hook vocabulary and callers can invoke them manually via
+//     callHook if they hold the model.
 const (
 	hookBeforeCreate = "BeforeCreate"
 	hookAfterCreate  = "AfterCreate"

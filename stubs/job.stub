@@ -30,8 +30,11 @@ func (j *{{.Name}}Job) Handle(ctx context.Context) error {
 
 // Register this job type so the queue worker can reconstruct it from JSON.
 // Call this once from your application bootstrap (e.g. a service provider).
+// The class name must be the bare struct name — that is what Dispatch stamps
+// (see queue.CanonicalName). A package-qualified name would never match and the
+// job would dead-letter on every dispatch.
 func Register{{.Name}}Job() {
-	queue.Register("jobs.{{.Name}}Job", func() queue.Job {
+	queue.Register("{{.Name}}Job", func() queue.Job {
 		return &{{.Name}}Job{}
 	})
 }

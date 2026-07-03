@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/onipixel/oniworks/framework/auth"
 	onihttp "github.com/onipixel/oniworks/framework/http"
@@ -13,30 +14,57 @@ const ctxKeySession = "_oni_session"
 
 // Auth returns a session-based authentication middleware.
 // Unauthenticated requests receive a 401 JSON response (or redirect for HTML clients).
+//
+// When SessionMiddleware already loaded a session for this request, Auth
+// reuses it (no double Start, and SessionMiddleware remains responsible for
+// saving it). When Auth starts the session itself, it also saves it after the
+// handler runs so session mutations are not lost.
 func Auth(guard *auth.Guard, sessions *session.Manager) onihttp.MiddlewareFunc {
 	return func(next onihttp.HandlerFunc) onihttp.HandlerFunc {
 		return func(c *onihttp.Context) error {
-			sess, err := sessions.Start(c.Ctx(), c.Request.Request, c.Response)
-			if err != nil {
-				return onihttp.NewHTTPError(http.StatusInternalServerError, "session error")
-			}
-			c.Set(ctxKeySession, sess)
-
-			user, err := guard.UserFromSession(c.Ctx(), sess)
-			if err != nil {
-				return onihttp.NewHTTPError(http.StatusInternalServerError, "auth error")
-			}
-			if user == nil {
-				if c.IsJSON() || c.IsAJAX() {
-					return c.JSON(http.StatusUnauthorized, onihttp.Map{"error": "unauthenticated"})
+			sess := CurrentSession(c)
+			owned := false // did Auth start (and therefore own saving) the session?
+			if sess == nil {
+				var err error
+				sess, err = sessions.Start(c.Ctx(), c.Request.Request, c.Response)
+				if err != nil {
+					return onihttp.NewHTTPError(http.StatusInternalServerError, "session error")
 				}
-				return c.Redirect(http.StatusFound, "/login")
+				c.Set(ctxKeySession, sess)
+				owned = true
 			}
 
-			c.Set(ctxKeyUser, user)
-			return next(c)
+			user, uerr := guard.UserFromSession(c.Ctx(), sess)
+
+			var err error
+			switch {
+			case uerr != nil:
+				err = onihttp.NewHTTPError(http.StatusInternalServerError, "auth error")
+			case user == nil:
+				// Negotiate on what the client ACCEPTS, not the request
+				// Content-Type: API GETs have no body but still expect JSON.
+				if wantsJSON(c) || c.IsAJAX() {
+					err = c.JSON(http.StatusUnauthorized, onihttp.Map{"error": "unauthenticated"})
+				} else {
+					err = c.Redirect(http.StatusFound, "/login")
+				}
+			default:
+				c.Set(ctxKeyUser, user)
+				err = next(c)
+			}
+
+			if owned {
+				_ = sessions.Save(c.Ctx(), c.Response, sess)
+			}
+			return err
 		}
 	}
+}
+
+// wantsJSON reports whether the client prefers a JSON response, based on the
+// Accept header.
+func wantsJSON(c *onihttp.Context) bool {
+	return strings.Contains(c.Request.Header.Get("Accept"), "application/json")
 }
 
 // AuthJWT returns a JWT bearer token authentication middleware.

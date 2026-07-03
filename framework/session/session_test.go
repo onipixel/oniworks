@@ -2,9 +2,11 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/onipixel/oniworks/framework/session"
 	"github.com/onipixel/oniworks/framework/session/drivers"
@@ -145,5 +147,62 @@ func TestReloadSession(t *testing.T) {
 	val, ok := sess2.Get("key")
 	if !ok || val != "value" {
 		t.Errorf("reloaded session key: got %v, ok=%v", val, ok)
+	}
+}
+
+// ─── Store error handling (regression for silent mass-logout) ─────
+
+// errStore is a session.Store whose Get always fails with the given error.
+type errStore struct {
+	getErr error
+}
+
+func (s *errStore) Get(context.Context, string) (map[string]any, error) { return nil, s.getErr }
+func (s *errStore) Set(context.Context, string, map[string]any, time.Duration) error {
+	return nil
+}
+func (s *errStore) Delete(context.Context, string) error { return nil }
+func (s *errStore) Regenerate(context.Context, string) (string, error) {
+	return "", nil
+}
+
+func requestWithSessionCookie(cfg session.Config) *http.Request {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: cfg.CookieName, Value: "existing-session-id"})
+	return req
+}
+
+// TestStartPropagatesStoreError is the regression test for treating every
+// store error as "no session": a transient store outage must surface as an
+// error instead of silently issuing fresh sessions (mass logout).
+func TestStartPropagatesStoreError(t *testing.T) {
+	storeErr := errors.New("store connection refused")
+	m := session.NewManager(&errStore{getErr: storeErr})
+
+	w := httptest.NewRecorder()
+	sess, err := m.Start(context.Background(), requestWithSessionCookie(session.DefaultConfig()), w)
+	if err == nil {
+		t.Fatal("expected error from failing store, got nil")
+	}
+	if !errors.Is(err, storeErr) {
+		t.Fatalf("got %v, want wrapped store error", err)
+	}
+	if sess != nil {
+		t.Error("no session should be issued on store failure")
+	}
+}
+
+// TestStartNotFoundCreatesFreshSession verifies ErrNotFound still transparently
+// creates a new session rather than surfacing an error.
+func TestStartNotFoundCreatesFreshSession(t *testing.T) {
+	m := session.NewManager(&errStore{getErr: session.ErrNotFound})
+
+	w := httptest.NewRecorder()
+	sess, err := m.Start(context.Background(), requestWithSessionCookie(session.DefaultConfig()), w)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if sess == nil || !sess.IsNew() {
+		t.Fatal("expected a fresh session for ErrNotFound")
 	}
 }

@@ -56,9 +56,54 @@ func (m *Manager) Define(name string, permissions ...Permission) *Manager {
 	return m
 }
 
+// ─────────────────────────── Per-request role preloading ──────────
+
+// rolesCtxKey is the context key for preloaded user roles.
+type rolesCtxKey struct{}
+
+// Preload resolves the user's roles once and caches them on the returned
+// context. All subsequent Can/HasRole/AllPermissions calls with that context
+// (and the same user ID) use the cached roles instead of hitting the
+// userRolesFn (typically a DB query) on every check.
+//
+// The cache is explicit and context-scoped: it lives exactly as long as the
+// context (e.g. one HTTP request) and is never shared across requests, so
+// role changes take effect on the next request with no invalidation dance.
+//
+//	ctx, err := rbac.Preload(ctx, userID)   // one DB query
+//	rbac.Can(ctx, userID, "posts:update")   // cached
+//	rbac.HasRole(ctx, userID, "admin")      // cached
+func (m *Manager) Preload(ctx context.Context, userID int64) (context.Context, error) {
+	roles, err := m.userRolesFn(ctx, userID)
+	if err != nil {
+		return ctx, fmt.Errorf("roles: preload user roles: %w", err)
+	}
+	// Copy any previously preloaded users so multiple Preload calls compose.
+	cache := map[int64][]string{userID: roles}
+	if prev, ok := ctx.Value(rolesCtxKey{}).(map[int64][]string); ok {
+		for id, r := range prev {
+			if id != userID {
+				cache[id] = r
+			}
+		}
+	}
+	return context.WithValue(ctx, rolesCtxKey{}, cache), nil
+}
+
+// rolesFor returns the user's roles, preferring roles preloaded on ctx via
+// Preload and falling back to userRolesFn.
+func (m *Manager) rolesFor(ctx context.Context, userID int64) ([]string, error) {
+	if cache, ok := ctx.Value(rolesCtxKey{}).(map[int64][]string); ok {
+		if roles, ok := cache[userID]; ok {
+			return roles, nil
+		}
+	}
+	return m.userRolesFn(ctx, userID)
+}
+
 // HasRole reports whether the user (by ID) has the given role.
 func (m *Manager) HasRole(ctx context.Context, userID int64, role string) (bool, error) {
-	roles, err := m.userRolesFn(ctx, userID)
+	roles, err := m.rolesFor(ctx, userID)
 	if err != nil {
 		return false, err
 	}
@@ -74,7 +119,7 @@ func (m *Manager) HasRole(ctx context.Context, userID int64, role string) (bool,
 // It checks all roles the user has and returns true if any grants the permission.
 // Wildcard permissions (e.g. "users:*") match any sub-permission (e.g. "users:create").
 func (m *Manager) Can(ctx context.Context, userID int64, permission Permission) (bool, error) {
-	userRoles, err := m.userRolesFn(ctx, userID)
+	userRoles, err := m.rolesFor(ctx, userID)
 	if err != nil {
 		return false, fmt.Errorf("roles: resolve user roles: %w", err)
 	}
@@ -102,7 +147,7 @@ func (m *Manager) Cannot(ctx context.Context, userID int64, permission Permissio
 
 // AllPermissions returns all permissions granted to the user across all their roles.
 func (m *Manager) AllPermissions(ctx context.Context, userID int64) ([]Permission, error) {
-	userRoles, err := m.userRolesFn(ctx, userID)
+	userRoles, err := m.rolesFor(ctx, userID)
 	if err != nil {
 		return nil, err
 	}

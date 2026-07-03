@@ -15,8 +15,8 @@ func TestWithContextSharesLockAndStore(t *testing.T) {
 	c := NewContext(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil), nil)
 	clone := c.WithContext(context.Background())
 
-	if c.mu != clone.mu {
-		t.Fatal("clone must share the original's *sync.RWMutex, not a copy")
+	if c.state != clone.state {
+		t.Fatal("clone must share the original's *ctxState (lock + store), not a copy")
 	}
 
 	// Store is shared: a write through one is visible through the other.

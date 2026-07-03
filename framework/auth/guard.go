@@ -99,9 +99,15 @@ func (g *Guard) Check(ctx context.Context, sess *session.Session) bool {
 	return user != nil
 }
 
-// Logout removes the user from the session.
-func (g *Guard) Logout(sess *session.Session) {
+// Logout removes the user from the session and rotates the session ID, so the
+// pre-logout session ID (which may have leaked, e.g. in logs or a stolen
+// cookie) can no longer be replayed. This mirrors what Attempt does on login.
+func (g *Guard) Logout(ctx context.Context, sess *session.Session) error {
 	sess.Delete("_auth_user_id")
+	if err := sess.Regenerate(ctx); err != nil {
+		return fmt.Errorf("auth: logout: %w", err)
+	}
+	return nil
 }
 
 // ─────────────────────────── JWT Auth ──────────────────────────────
@@ -170,9 +176,20 @@ func (g *Guard) UserFromToken(ctx context.Context, tokenStr string) (User, error
 
 // ─────────────────────────── Password helpers ──────────────────────
 
-// HashPassword bcrypt-hashes a plaintext password.
-func HashPassword(password string) (string, error) {
-	b, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+// HashPassword bcrypt-hashes a plaintext password. An optional cost may be
+// supplied (bcrypt.MinCost..bcrypt.MaxCost); it defaults to bcrypt.DefaultCost.
+//
+//	auth.HashPassword("s3cret")      // default cost
+//	auth.HashPassword("s3cret", 12)  // explicit cost
+func HashPassword(password string, cost ...int) (string, error) {
+	c := bcrypt.DefaultCost
+	if len(cost) > 0 {
+		c = cost[0]
+		if c < bcrypt.MinCost || c > bcrypt.MaxCost {
+			return "", fmt.Errorf("auth: bcrypt cost %d out of range [%d, %d]", c, bcrypt.MinCost, bcrypt.MaxCost)
+		}
+	}
+	b, err := bcrypt.GenerateFromPassword([]byte(password), c)
 	return string(b), err
 }
 

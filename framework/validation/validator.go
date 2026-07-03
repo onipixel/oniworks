@@ -88,7 +88,7 @@ func (v *Validator) ValidateMap(data map[string]any, rules Rules) Errors {
 		val := data[field]
 		parsed := parseRuleString(ruleStr)
 		for _, r := range parsed {
-			if msg := v.applyRule(r.name, val, r.param); msg != "" {
+			if msg := v.applyRule(r, val); msg != "" {
 				errs.Add(field, msg)
 			}
 		}
@@ -126,19 +126,75 @@ func (v *Validator) validateStruct(rv reflect.Value, errs Errors, prefix string)
 	rt := rv.Type()
 	rules := v.structRules(rt)
 
+	// Apply the tagged rules for this struct's own fields.
 	for _, fr := range rules {
 		fv := rv.Field(fr.index)
 		fieldName := prefix + fr.name
 		for _, r := range fr.rules {
-			if msg := v.applyRule(r.name, fv.Interface(), r.param); msg != "" {
+			if msg := v.applyRule(r, fv.Interface()); msg != "" {
 				errs.Add(fieldName, msg)
 			}
 		}
-		// Recurse into nested structs
-		if fv.Kind() == reflect.Struct || (fv.Kind() == reflect.Ptr && !fv.IsNil()) {
-			v.validateStruct(fv, errs, fieldName+".")
-		}
 	}
+
+	// Recurse into EVERY struct-kind field, regardless of whether it carries a
+	// validate tag, so tagged inner fields of an untagged nested struct are still
+	// validated. Embedded/anonymous struct fields are descended with no name
+	// prefix so their inner fields keep their own names (promoted-field semantics).
+	for i := 0; i < rt.NumField(); i++ {
+		f := rt.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		if f.Tag.Get("validate") == "-" {
+			continue // opt-out of recursion too
+		}
+		fv := rv.Field(i)
+		// Deref pointers to reach a struct.
+		fk := fv.Kind()
+		if fk == reflect.Ptr {
+			if fv.IsNil() {
+				continue
+			}
+			fk = fv.Elem().Kind()
+		}
+		if fk != reflect.Struct {
+			continue
+		}
+		// Skip well-known struct types that should be treated as scalar values
+		// (e.g. time.Time) — recursing into them is never intended.
+		if isScalarStruct(fv) {
+			continue
+		}
+		childPrefix := prefix
+		if !f.Anonymous {
+			childPrefix = prefix + fieldNameFor(f) + "."
+		}
+		v.validateStruct(fv, errs, childPrefix)
+	}
+}
+
+// fieldNameFor returns the validation field name for f, honoring the json tag
+// (matching buildFieldRules).
+func fieldNameFor(f reflect.StructField) string {
+	name := f.Tag.Get("json")
+	if name == "" || name == "-" {
+		name = strings.ToLower(f.Name)
+	}
+	return strings.Split(name, ",")[0]
+}
+
+// isScalarStruct reports whether v is a struct type that should be validated as
+// an opaque scalar rather than descended into (currently time.Time).
+func isScalarStruct(v reflect.Value) bool {
+	for v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	t := v.Type()
+	return t.PkgPath() == "time" && t.Name() == "Time"
 }
 
 // ─────────────────────────── rule cache ───────────────────────────
@@ -149,9 +205,18 @@ type fieldRule struct {
 	rules []parsedRule
 }
 
+// parsedRule is one rule with its parameter pre-parsed at cache-build time so
+// the per-validation hot path does no strconv/regexp/split work.
 type parsedRule struct {
 	name  string
 	param string
+
+	intN  int  // param as int (min/max/len)
+	intOK bool
+	f     float64 // param as float (gt/gte/lt/lte)
+	fOK   bool
+	opts  []string       // param split on spaces (oneof)
+	re    *regexp.Regexp // compiled param (regex); nil if invalid
 }
 
 func (v *Validator) structRules(rt reflect.Type) []fieldRule {
@@ -194,11 +259,27 @@ func parseRuleString(s string) []parsedRule {
 		if p == "" {
 			continue
 		}
+		var r parsedRule
 		if idx := strings.Index(p, "="); idx >= 0 {
-			rules = append(rules, parsedRule{name: p[:idx], param: p[idx+1:]})
+			r = parsedRule{name: p[:idx], param: p[idx+1:]}
 		} else {
-			rules = append(rules, parsedRule{name: p})
+			r = parsedRule{name: p}
 		}
+		if r.param != "" {
+			if n, err := strconv.Atoi(r.param); err == nil {
+				r.intN, r.intOK = n, true
+			}
+			if f, err := strconv.ParseFloat(r.param, 64); err == nil {
+				r.f, r.fOK = f, true
+			}
+			switch r.name {
+			case "oneof":
+				r.opts = strings.Split(r.param, " ")
+			case "regex":
+				r.re, _ = regexp.Compile(r.param) // nil on error → surfaced by applyRule
+			}
+		}
+		rules = append(rules, r)
 	}
 	return rules
 }
@@ -208,120 +289,147 @@ func parseRuleString(s string) []parsedRule {
 var emailRe = regexp.MustCompile(`^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$`)
 var urlRe = regexp.MustCompile(`^https?://[^\s/$.?#].[^\s]*$`)
 var alphanumRe = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
+var alphaRe = regexp.MustCompile(`^[a-zA-Z]+$`)
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-func (v *Validator) applyRule(rule string, val any, param string) string {
+// stringify returns the string form of val for string-shaped rules. It is
+// called only by rules that actually need it, so numeric-only validations
+// never pay the fmt allocation.
+func stringify(val any) string {
+	if s, ok := val.(string); ok {
+		return s
+	}
+	return fmt.Sprint(val)
+}
+
+func (v *Validator) applyRule(r parsedRule, val any) string {
 	// Check custom rules first
 	v.customMu.RLock()
-	fn, ok := v.customs[rule]
+	fn, ok := v.customs[r.name]
 	v.customMu.RUnlock()
 	if ok {
-		return fn(val, param)
+		return fn(val, r.param)
 	}
 
-	str := fmt.Sprintf("%v", val)
-
-	switch rule {
+	switch r.name {
 	case "required":
 		if isEmptyForRequired(val) {
 			return "is required"
 		}
 	case "email":
-		if str != "" && !emailRe.MatchString(str) {
+		if str := stringify(val); str != "" && !emailRe.MatchString(str) {
 			return "must be a valid email address"
 		}
 	case "url":
-		if str != "" && !urlRe.MatchString(str) {
+		if str := stringify(val); str != "" && !urlRe.MatchString(str) {
 			return "must be a valid URL"
 		}
 	case "alpha":
-		if str != "" && !regexp.MustCompile(`^[a-zA-Z]+$`).MatchString(str) {
+		if str := stringify(val); str != "" && !alphaRe.MatchString(str) {
 			return "must contain only letters"
 		}
 	case "alphanum":
-		if str != "" && !alphanumRe.MatchString(str) {
+		if str := stringify(val); str != "" && !alphanumRe.MatchString(str) {
 			return "must contain only letters and numbers"
 		}
 	case "numeric":
-		if str != "" {
+		if str := stringify(val); str != "" {
 			if _, err := strconv.ParseFloat(str, 64); err != nil {
 				return "must be a number"
 			}
 		}
 	case "min":
-		n, _ := strconv.Atoi(param)
+		if !r.intOK {
+			return fmt.Sprintf("invalid min parameter %q", r.param)
+		}
 		if s, ok := val.(string); ok {
-			if utf8.RuneCountInString(s) < n {
-				return fmt.Sprintf("must be at least %d characters", n)
+			if utf8.RuneCountInString(s) < r.intN {
+				return fmt.Sprintf("must be at least %d characters", r.intN)
 			}
 		} else if i, err := toFloat(val); err == nil {
-			if i < float64(n) {
-				return fmt.Sprintf("must be at least %d", n)
+			if i < float64(r.intN) {
+				return fmt.Sprintf("must be at least %d", r.intN)
 			}
 		} else {
 			return fmt.Sprintf("min rule cannot be applied to %T", val)
 		}
 	case "max":
-		n, _ := strconv.Atoi(param)
+		if !r.intOK {
+			return fmt.Sprintf("invalid max parameter %q", r.param)
+		}
 		if s, ok := val.(string); ok {
-			if utf8.RuneCountInString(s) > n {
-				return fmt.Sprintf("must be at most %d characters", n)
+			if utf8.RuneCountInString(s) > r.intN {
+				return fmt.Sprintf("must be at most %d characters", r.intN)
 			}
 		} else if i, err := toFloat(val); err == nil {
-			if i > float64(n) {
-				return fmt.Sprintf("must be at most %d", n)
+			if i > float64(r.intN) {
+				return fmt.Sprintf("must be at most %d", r.intN)
 			}
 		} else {
 			return fmt.Sprintf("max rule cannot be applied to %T", val)
 		}
 	case "len":
-		n, _ := strconv.Atoi(param)
+		if !r.intOK {
+			return fmt.Sprintf("invalid len parameter %q", r.param)
+		}
 		if s, ok := val.(string); ok {
-			if utf8.RuneCountInString(s) != n {
-				return fmt.Sprintf("must be exactly %d characters", n)
+			if utf8.RuneCountInString(s) != r.intN {
+				return fmt.Sprintf("must be exactly %d characters", r.intN)
 			}
 		}
 	case "oneof":
-		opts := strings.Split(param, " ")
-		found := false
-		for _, o := range opts {
+		str := stringify(val)
+		for _, o := range r.opts {
 			if str == o {
-				found = true
-				break
+				return ""
 			}
 		}
-		if !found {
-			return fmt.Sprintf("must be one of: %s", strings.Join(opts, ", "))
-		}
+		return fmt.Sprintf("must be one of: %s", strings.Join(r.opts, ", "))
 	case "gt":
-		n, _ := strconv.ParseFloat(param, 64)
-		if i, err := toFloat(val); err == nil && i <= n {
-			return fmt.Sprintf("must be greater than %s", param)
+		if !r.fOK {
+			return fmt.Sprintf("invalid gt parameter %q", r.param)
+		}
+		if i, err := toFloat(val); err == nil && i <= r.f {
+			return fmt.Sprintf("must be greater than %s", r.param)
 		}
 	case "gte":
-		n, _ := strconv.ParseFloat(param, 64)
-		if i, err := toFloat(val); err == nil && i < n {
-			return fmt.Sprintf("must be greater than or equal to %s", param)
+		if !r.fOK {
+			return fmt.Sprintf("invalid gte parameter %q", r.param)
+		}
+		if i, err := toFloat(val); err == nil && i < r.f {
+			return fmt.Sprintf("must be greater than or equal to %s", r.param)
 		}
 	case "lt":
-		n, _ := strconv.ParseFloat(param, 64)
-		if i, err := toFloat(val); err == nil && i >= n {
-			return fmt.Sprintf("must be less than %s", param)
+		if !r.fOK {
+			return fmt.Sprintf("invalid lt parameter %q", r.param)
+		}
+		if i, err := toFloat(val); err == nil && i >= r.f {
+			return fmt.Sprintf("must be less than %s", r.param)
 		}
 	case "lte":
-		n, _ := strconv.ParseFloat(param, 64)
-		if i, err := toFloat(val); err == nil && i > n {
-			return fmt.Sprintf("must be less than or equal to %s", param)
+		if !r.fOK {
+			return fmt.Sprintf("invalid lte parameter %q", r.param)
+		}
+		if i, err := toFloat(val); err == nil && i > r.f {
+			return fmt.Sprintf("must be less than or equal to %s", r.param)
 		}
 	case "regex":
-		re, err := regexp.Compile(param)
-		if err == nil && str != "" && !re.MatchString(str) {
+		if r.re == nil {
+			// A malformed pattern is a programming error, not valid input —
+			// surface it instead of silently passing everything.
+			return fmt.Sprintf("invalid regex pattern %q", r.param)
+		}
+		if str := stringify(val); str != "" && !r.re.MatchString(str) {
 			return "format is invalid"
 		}
 	case "uuid":
-		uuidRe := regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-		if str != "" && !uuidRe.MatchString(str) {
+		if str := stringify(val); str != "" && !uuidRe.MatchString(str) {
 			return "must be a valid UUID"
 		}
+	default:
+		// An unknown rule name is almost always a typo (e.g. "requird"). Silently
+		// passing it would hide a validation gap, so surface it as an error.
+		return fmt.Sprintf("unknown validation rule %q", r.name)
 	}
 	return ""
 }
@@ -359,6 +467,14 @@ func toFloat(v any) (float64, error) {
 	case int64:
 		return float64(n), nil
 	case uint:
+		return float64(n), nil
+	case uint8:
+		return float64(n), nil
+	case uint16:
+		return float64(n), nil
+	case uint32:
+		return float64(n), nil
+	case uint64:
 		return float64(n), nil
 	case float32:
 		return float64(n), nil

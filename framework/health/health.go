@@ -5,6 +5,7 @@ package health
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -30,6 +31,20 @@ type Result struct {
 	Status  Status        `json:"status"`
 	Message string        `json:"message,omitempty"`
 	Latency time.Duration `json:"latency_ms"`
+}
+
+// MarshalJSON emits latency_ms as real milliseconds (rounded to 2 decimals)
+// instead of the raw time.Duration nanosecond count, which the "latency_ms"
+// key otherwise misrepresents by a factor of a million. The struct fields are
+// unchanged, so the Go API stays compatible; only the wire format is fixed.
+func (r Result) MarshalJSON() ([]byte, error) {
+	type wire struct {
+		Status    Status  `json:"status"`
+		Message   string  `json:"message,omitempty"`
+		LatencyMS float64 `json:"latency_ms"`
+	}
+	ms := math.Round(float64(r.Latency)/float64(time.Millisecond)*100) / 100
+	return json.Marshal(wire{Status: r.Status, Message: r.Message, LatencyMS: ms})
 }
 
 // Response is the full health report.

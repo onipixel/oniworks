@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // Schema is the migration schema builder. It collects DDL statements and executes them
@@ -57,9 +58,9 @@ func (s *Schema) Raw(sql string) {
 // RenameTable renames a table.
 func (s *Schema) RenameTable(from, to string) {
 	if s.driver == "postgres" {
-		s.stmts = append(s.stmts, fmt.Sprintf(`ALTER TABLE "%s" RENAME TO "%s"`, from, to))
+		s.stmts = append(s.stmts, fmt.Sprintf(`ALTER TABLE %s RENAME TO %s`, quoteIdent(s.driver, from), quoteIdent(s.driver, to)))
 	} else {
-		s.stmts = append(s.stmts, fmt.Sprintf("RENAME TABLE `%s` TO `%s`", from, to))
+		s.stmts = append(s.stmts, fmt.Sprintf("RENAME TABLE %s TO %s", quoteIdent(s.driver, from), quoteIdent(s.driver, to)))
 	}
 }
 
@@ -99,16 +100,17 @@ func (s *Schema) execute(ctx context.Context) error {
 }
 
 func (s *Schema) dropSQL(table string, ifExists bool) string {
+	qt := quoteIdent(s.driver, table)
 	if s.driver == "postgres" {
 		if ifExists {
-			return fmt.Sprintf(`DROP TABLE IF EXISTS "%s" CASCADE`, table)
+			return fmt.Sprintf(`DROP TABLE IF EXISTS %s CASCADE`, qt)
 		}
-		return fmt.Sprintf(`DROP TABLE "%s" CASCADE`, table)
+		return fmt.Sprintf(`DROP TABLE %s CASCADE`, qt)
 	}
 	if ifExists {
-		return fmt.Sprintf("DROP TABLE IF EXISTS `%s`", table)
+		return fmt.Sprintf("DROP TABLE IF EXISTS %s", qt)
 	}
-	return fmt.Sprintf("DROP TABLE `%s`", table)
+	return fmt.Sprintf("DROP TABLE %s", qt)
 }
 
 // TableModifier adds/drops columns and indexes on an existing table.
@@ -124,9 +126,9 @@ func (tm *TableModifier) AddColumn(col *Column) {
 
 func (tm *TableModifier) DropColumn(name string) {
 	if tm.driver == "postgres" {
-		tm.stmts = append(tm.stmts, fmt.Sprintf(`ALTER TABLE "%s" DROP COLUMN IF EXISTS "%s"`, tm.table, name))
+		tm.stmts = append(tm.stmts, fmt.Sprintf(`ALTER TABLE %s DROP COLUMN IF EXISTS %s`, quoteIdent(tm.driver, tm.table), quoteIdent(tm.driver, name)))
 	} else {
-		tm.stmts = append(tm.stmts, fmt.Sprintf("ALTER TABLE `%s` DROP COLUMN `%s`", tm.table, name))
+		tm.stmts = append(tm.stmts, fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", quoteIdent(tm.driver, tm.table), quoteIdent(tm.driver, name)))
 	}
 }
 
@@ -139,43 +141,24 @@ func (tm *TableModifier) AddUniqueIndex(cols ...string) {
 }
 
 func (tm *TableModifier) addColSQL(col *Column) string {
-	t := newTable(tm.table, tm.driver)
-	t.cols = append(t.cols, col)
-	stmts := t.createSQL() // this gives CREATE TABLE which is wrong; we need ADD COLUMN
-	_ = stmts
 	if tm.driver == "postgres" {
-		return fmt.Sprintf(`ALTER TABLE "%s" ADD COLUMN %s`, tm.table, col.toPostgresSQL())
+		return fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s`, quoteIdent(tm.driver, tm.table), col.toPostgresSQL())
 	}
-	return fmt.Sprintf("ALTER TABLE `%s` ADD COLUMN %s", tm.table, col.toMySQLSQL())
+	return fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", quoteIdent(tm.driver, tm.table), col.toMySQLSQL())
 }
 
 func (tm *TableModifier) indexSQL(cols []string, unique bool) string {
-	name := fmt.Sprintf("idx_%s_%s", tm.table, joinCols(cols, "_"))
+	name := fmt.Sprintf("idx_%s_%s", tm.table, strings.Join(cols, "_"))
 	u := ""
 	if unique {
 		u = "UNIQUE "
 	}
-	if tm.driver == "postgres" {
-		qc := make([]string, len(cols))
-		for i, c := range cols {
-			qc[i] = `"` + c + `"`
-		}
-		return fmt.Sprintf(`CREATE %sINDEX IF NOT EXISTS "%s" ON "%s" (%s)`, u, name, tm.table, joinCols(qc, ", "))
-	}
 	qc := make([]string, len(cols))
 	for i, c := range cols {
-		qc[i] = "`" + c + "`"
+		qc[i] = quoteIdent(tm.driver, c)
 	}
-	return fmt.Sprintf("CREATE %sINDEX `%s` ON `%s` (%s)", u, name, tm.table, joinCols(qc, ", "))
-}
-
-func joinCols(cols []string, sep string) string {
-	result := ""
-	for i, c := range cols {
-		if i > 0 {
-			result += sep
-		}
-		result += c
+	if tm.driver == "postgres" {
+		return fmt.Sprintf(`CREATE %sINDEX IF NOT EXISTS %s ON %s (%s)`, u, quoteIdent(tm.driver, name), quoteIdent(tm.driver, tm.table), strings.Join(qc, ", "))
 	}
-	return result
+	return fmt.Sprintf("CREATE %sINDEX %s ON %s (%s)", u, quoteIdent(tm.driver, name), quoteIdent(tm.driver, tm.table), strings.Join(qc, ", "))
 }

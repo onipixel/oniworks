@@ -15,10 +15,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -78,7 +79,7 @@ type DB struct {
 	tx      *sql.Tx
 }
 
-// Grammar and ColumnDef are defined in grammar.go in this package.
+// Grammar is defined in grammar.go in this package.
 
 // Open connects to the database using cfg and returns a *DB.
 func Open(cfg Config) (*DB, error) {
@@ -224,18 +225,17 @@ func (db *DB) TransactionContext(ctx context.Context, fn func(tx *DB) error) err
 	}
 	txDB := &DB{sqlDB: db.sqlDB, tx: tx, driver: db.driver, grammar: db.grammar, txDepth: 1, logger: db.logger}
 
-	var fnErr error
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				fnErr = fmt.Errorf("database: transaction panic: %v", r)
-			}
-		}()
-		fnErr = fn(txDB)
+	defer func() {
+		if r := recover(); r != nil {
+			// Roll back, then re-panic so the caller sees the original panic
+			// value and stack — swallowing it into an error hides the failure.
+			_ = tx.Rollback()
+			panic(r)
+		}
 	}()
-	if fnErr != nil {
+	if err := fn(txDB); err != nil {
 		_ = tx.Rollback()
-		return fnErr
+		return err
 	}
 	return tx.Commit()
 }
@@ -258,6 +258,15 @@ func (db *DB) queryContext(ctx context.Context, query string, args ...any) (*sql
 	return db.sqlDB.QueryContext(ctx, query, args...)
 }
 
+// queryRowContext runs a single-row query, using the active transaction if present.
+func (db *DB) queryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	db.log(ctx, query, args)
+	if db.tx != nil {
+		return db.tx.QueryRowContext(ctx, query, args...)
+	}
+	return db.sqlDB.QueryRowContext(ctx, query, args...)
+}
+
 func (db *DB) log(ctx context.Context, query string, args []any) {
 	if db.logger != nil {
 		db.logger.Log(ctx, db.logLevel, "sql", "query", query, "args", args)
@@ -265,6 +274,17 @@ func (db *DB) log(ctx context.Context, query string, args []any) {
 }
 
 // ─────────────────────────── DSN builders ─────────────────────────
+
+// pgDSNValue formats one value for a libpq keyword/value DSN. Values that are
+// empty or contain spaces, quotes, or backslashes must be single-quoted, with
+// embedded backslashes and quotes escaped, or the DSN parser mis-splits them.
+func pgDSNValue(s string) string {
+	if s != "" && !strings.ContainsAny(s, " '\\") {
+		return s
+	}
+	r := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+	return "'" + r.Replace(s) + "'"
+}
 
 func buildPostgresDSN(c Config) string {
 	sslMode := c.SSLMode
@@ -280,7 +300,7 @@ func buildPostgresDSN(c Config) string {
 		port = 5432
 	}
 	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		host, port, c.User, c.Password, c.Name, sslMode)
+		pgDSNValue(host), port, pgDSNValue(c.User), pgDSNValue(c.Password), pgDSNValue(c.Name), pgDSNValue(sslMode))
 }
 
 func buildMySQLDSN(c Config) string {
@@ -292,8 +312,17 @@ func buildMySQLDSN(c Config) string {
 	if port == 0 {
 		port = 3306
 	}
-	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true&multiStatements=true",
-		c.User, c.Password, host, port, c.Name)
+	// Let the driver format the DSN so credentials containing '@', ':', or '/'
+	// are escaped correctly. multiStatements is intentionally NOT enabled —
+	// stacked queries would turn any injection point into arbitrary SQL execution.
+	mc := mysql.NewConfig()
+	mc.User = c.User
+	mc.Passwd = c.Password
+	mc.Net = "tcp"
+	mc.Addr = fmt.Sprintf("%s:%d", host, port)
+	mc.DBName = c.Name
+	mc.ParseTime = true
+	return mc.FormatDSN()
 }
 
 // ─────────────────────────── Load (eager) ─────────────────────────

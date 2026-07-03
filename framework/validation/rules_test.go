@@ -41,7 +41,8 @@ func TestRequiredRejectsNilPointer(t *testing.T) {
 // that is neither string nor numeric must error, not silently pass.
 func TestMinRejectsUnsupportedType(t *testing.T) {
 	v := New()
-	if msg := v.applyRule("min", struct{ X int }{}, "5"); msg == "" {
+	r := parseRuleString("min=5")[0]
+	if msg := v.applyRule(r, struct{ X int }{}); msg == "" {
 		t.Fatal("min on an unsupported type must produce an error, not silently pass")
 	}
 }

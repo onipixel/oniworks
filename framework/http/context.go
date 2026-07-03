@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -26,33 +27,101 @@ type Map = map[string]any
 
 // Context holds the request, response writer, URL params, and a per-request store.
 // It is the single argument to every handler and middleware.
+//
+// A Context is only valid for the duration of the request that produced it.
+// The router recycles Contexts through a sync.Pool, so handlers MUST NOT retain
+// a *Context (or its Request/Response) past the point where they return. Use
+// WithContext if you need a derived Context to carry into a goroutine that
+// outlives the request — it returns an independent copy that is never pooled.
 type Context struct {
 	Request  *Request
 	Response *Response
 
-	// handler is the matched route handler (set by router before dispatching).
-	handler HandlerFunc
-
-	// store is a per-request key-value bag for passing data between middleware/handlers.
-	// mu is a pointer so that a Context produced by WithContext shares the SAME
-	// lock as the original (they also share the store map). Embedding the mutex
-	// by value would let `clone := *c` copy a live lock — a data race flagged by
-	// `go vet` and triggered in practice by the Timeout middleware.
-	mu    *sync.RWMutex
-	store map[string]any
+	// state holds the per-request key-value store behind a shared pointer so
+	// every Context produced by WithContext sees the same lock and map — even
+	// when the map is created lazily after the clone was made. (Embedding the
+	// mutex by value would let `clone := *c` copy a live lock — a data race
+	// flagged by `go vet`.)
+	state *ctxState
 
 	// ctx is the underlying context.Context (carries deadlines, cancellations, values).
 	ctx context.Context
+
+	// pooled marks a Context that originated from contextPool and may be
+	// returned to it. Copies produced by WithContext have this cleared.
+	pooled bool
 }
 
-// NewContext creates a Context from a raw http.Request and ResponseWriter.
-// This is used by the router and should not be called directly in application code.
+// ctxState is the shared per-request store. The map is created lazily on first
+// Set to keep the zero-work request path allocation-free.
+type ctxState struct {
+	mu    sync.RWMutex
+	store map[string]any
+}
+
+// contextPool recycles Context/Request/Response allocations across requests.
+var contextPool = sync.Pool{
+	New: func() any {
+		return &Context{
+			Request:  &Request{},
+			Response: &Response{},
+			state:    &ctxState{},
+		}
+	},
+}
+
+// AcquireContext returns a pooled Context bound to w and r. The caller must
+// return it with ReleaseContext once the request completes. Intended for the
+// router; application code receives its Context as a handler argument.
+func AcquireContext(w http.ResponseWriter, r *http.Request) *Context {
+	c := contextPool.Get().(*Context)
+	c.Request.Request = r
+	c.Request.params = c.Request.params[:0]
+	c.Response.reset(w)
+	if c.state.store != nil {
+		clear(c.state.store)
+	}
+	c.ctx = r.Context()
+	c.pooled = true
+	return c
+}
+
+// ReleaseContext returns a pooled Context to the pool. It is a no-op for
+// Contexts that did not come from the pool (e.g. WithContext copies) or that
+// were Detach()ed because something may still reference them.
+func ReleaseContext(c *Context) {
+	if c == nil || !c.pooled {
+		return
+	}
+	c.Request.Request = nil
+	c.Response.ResponseWriter = nil
+	c.ctx = nil
+	contextPool.Put(c)
+}
+
+// Detach permanently excludes this Context (and everything sharing its
+// Request/Response/store, i.e. WithContext copies) from pool recycling. Call it
+// when a reference may outlive the request — e.g. the Timeout middleware
+// detaches when it abandons a still-running handler goroutine, so the goroutine
+// can never race a recycled Context belonging to a later request. The objects
+// are then reclaimed by the GC instead of the pool.
+func (c *Context) Detach() { c.pooled = false }
+
+// PushParam appends a URL path parameter. Called by the router as it matches;
+// it writes into the Request's reused backing array (zero allocation on the
+// hot path). Not intended for application code.
+func (c *Context) PushParam(key, value string) {
+	c.Request.params = append(c.Request.params, paramEntry{key, value})
+}
+
+// NewContext creates a standalone (non-pooled) Context from a raw http.Request
+// and ResponseWriter. Used by tests and callers that construct a Context
+// directly; the router uses AcquireContext for the pooled hot path.
 func NewContext(w http.ResponseWriter, r *http.Request, params map[string]string) *Context {
 	return &Context{
 		Request:  newRequest(r, params),
 		Response: newResponse(w),
-		mu:       &sync.RWMutex{},
-		store:    make(map[string]any),
+		state:    &ctxState{},
 		ctx:      r.Context(),
 	}
 }
@@ -63,9 +132,12 @@ func NewContext(w http.ResponseWriter, r *http.Request, params map[string]string
 func (c *Context) Ctx() context.Context { return c.ctx }
 
 // WithContext returns a shallow copy of the Context with a new context.Context.
+// The copy shares the underlying store and lock with the original but is never
+// returned to the pool, so it is safe to carry beyond the request lifecycle.
 func (c *Context) WithContext(ctx context.Context) *Context {
 	clone := *c
 	clone.ctx = ctx
+	clone.pooled = false
 	return &clone
 }
 
@@ -73,16 +145,25 @@ func (c *Context) WithContext(ctx context.Context) *Context {
 
 // Set stores a value in the per-request key-value store.
 func (c *Context) Set(key string, value any) {
-	c.mu.Lock()
-	c.store[key] = value
-	c.mu.Unlock()
+	s := c.state
+	s.mu.Lock()
+	if s.store == nil {
+		s.store = make(map[string]any, 4)
+	}
+	s.store[key] = value
+	s.mu.Unlock()
 }
 
 // Get retrieves a value from the per-request store.
 func (c *Context) Get(key string) (any, bool) {
-	c.mu.RLock()
-	v, ok := c.store[key]
-	c.mu.RUnlock()
+	s := c.state
+	s.mu.RLock()
+	if s.store == nil {
+		s.mu.RUnlock()
+		return nil, false
+	}
+	v, ok := s.store[key]
+	s.mu.RUnlock()
 	return v, ok
 }
 
@@ -108,8 +189,7 @@ func (c *Context) JSON(status int, v any) error {
 func (c *Context) XML(status int, v any) error {
 	c.Response.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	c.Response.WriteHeader(status)
-	_, err := fmt.Fprint(c.Response, xml.Header)
-	if err != nil {
+	if _, err := fmt.Fprint(c.Response, xml.Header); err != nil {
 		return err
 	}
 	return xml.NewEncoder(c.Response).Encode(v)
@@ -131,6 +211,14 @@ func (c *Context) HTML(status int, html string) error {
 	return err
 }
 
+// Data writes a raw byte body with an explicit content type.
+func (c *Context) Data(status int, contentType string, b []byte) error {
+	c.Response.Header().Set("Content-Type", contentType)
+	c.Response.WriteHeader(status)
+	_, err := c.Response.Write(b)
+	return err
+}
+
 // NoContent sends a 204 No Content response.
 func (c *Context) NoContent() error {
 	c.Response.WriteHeader(http.StatusNoContent)
@@ -149,20 +237,60 @@ func (c *Context) File(path string) error {
 	return nil
 }
 
+// --- Cookies ---
+
+// Cookie returns the value of the named request cookie, or an error if absent.
+func (c *Context) Cookie(name string) (string, error) {
+	ck, err := c.Request.Cookie(name)
+	if err != nil {
+		return "", err
+	}
+	return ck.Value, nil
+}
+
+// SetCookie writes a Set-Cookie header on the response.
+func (c *Context) SetCookie(cookie *http.Cookie) {
+	http.SetCookie(c.Response, cookie)
+}
+
 // --- Request helpers (delegated for ergonomics) ---
 
 // Param returns a URL path parameter by name (e.g. ":id").
 func (c *Context) Param(name string) string { return c.Request.Param(name) }
 
+// ParamInt returns a URL path parameter parsed as an int.
+func (c *Context) ParamInt(name string) (int, error) { return strconv.Atoi(c.Param(name)) }
+
 // Query returns a URL query parameter by name.
 func (c *Context) Query(name string) string { return c.Request.URL.Query().Get(name) }
 
 // QueryD returns a URL query parameter, or def if absent.
-func (c *Context) QueryD(name, def string) string {
+func (c *Context) QueryD(name, def string) string { return c.DefaultQuery(name, def) }
+
+// DefaultQuery returns a URL query parameter, or def if absent/empty.
+func (c *Context) DefaultQuery(name, def string) string {
 	if v := c.Request.URL.Query().Get(name); v != "" {
 		return v
 	}
 	return def
+}
+
+// QueryInt returns a URL query parameter parsed as an int, or def if
+// absent/unparseable.
+func (c *Context) QueryInt(name string, def int) int {
+	if v := c.Request.URL.Query().Get(name); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+// QueryBool returns a URL query parameter parsed as a bool (false if
+// absent/unparseable).
+func (c *Context) QueryBool(name string) bool {
+	b, _ := strconv.ParseBool(c.Request.URL.Query().Get(name))
+	return b
 }
 
 // Header returns a request header by name.
@@ -172,8 +300,10 @@ func (c *Context) Header(name string) string { return c.Request.Header.Get(name)
 func (c *Context) Bind(dest any) error { return c.Request.Bind(dest) }
 
 // Validate binds the request body into dest and then validates it against
-// `validate` struct tags. On validation failure it returns a 422 HTTPError
-// whose JSON body contains the field-level error map.
+// `validate` struct tags. On validation failure it returns a *ValidationError,
+// which the router's error handler renders as a 422 with the field-level error
+// map. Validate does NOT write to the response itself — returning the error is
+// what triggers the single, correctly-formed response.
 //
 //	var req struct {
 //	    Email    string `json:"email"    validate:"required,email"`
@@ -188,11 +318,7 @@ func (c *Context) Validate(dest any) error {
 	}
 	if err := validation.Default().Validate(dest); err != nil {
 		if verr, ok := err.(validation.Errors); ok {
-			_ = c.JSON(http.StatusUnprocessableEntity, Map{
-				"message": "validation failed",
-				"errors":  verr,
-			})
-			return err
+			return &ValidationError{Fields: verr}
 		}
 		return NewHTTPError(http.StatusUnprocessableEntity, err.Error())
 	}
@@ -218,7 +344,8 @@ func (c *Context) IsAJAX() bool {
 	return c.Request.Header.Get("X-Requested-With") == "XMLHttpRequest"
 }
 
-// IP returns the client's real IP address, respecting X-Forwarded-For if set.
+// IP returns the client's real IP address, respecting X-Forwarded-For only from
+// trusted proxies (see SetTrustedProxies).
 func (c *Context) IP() string { return c.Request.IP() }
 
 // Method returns the HTTP method in uppercase.
@@ -229,7 +356,8 @@ func (c *Context) Path() string { return c.Request.URL.Path }
 
 // --- Error helpers ---
 
-// Abort stops middleware chain propagation with a JSON error response.
+// Abort returns an HTTPError with the given status and message. Returning it
+// from a handler or middleware stops the chain and renders the error.
 func (c *Context) Abort(status int, message string) error {
 	return NewHTTPError(status, message)
 }
@@ -248,3 +376,11 @@ func (e *HTTPError) Error() string {
 func NewHTTPError(code int, message string) *HTTPError {
 	return &HTTPError{Code: code, Message: message}
 }
+
+// ValidationError carries field-level validation failures. The router's error
+// handler renders it as a 422 Unprocessable Entity with the errors map.
+type ValidationError struct {
+	Fields validation.Errors
+}
+
+func (e *ValidationError) Error() string { return "validation failed" }

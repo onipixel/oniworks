@@ -2,8 +2,8 @@ package middleware
 
 import (
 	"context"
-	"fmt"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -20,12 +20,18 @@ type RateLimitConfig struct {
 	KeyFunc func(c *onihttp.Context) string
 	// OnExceeded is called when the limit is exceeded (default: 429 JSON response).
 	OnExceeded func(c *onihttp.Context) error
+	// Context bounds the lifetime of the limiter's background cleanup
+	// goroutine: cancel it (e.g. on server shutdown) and the goroutine exits.
+	// Defaults to context.Background(), i.e. the goroutine lives for the
+	// process lifetime — appropriate for a server-wide limiter.
+	Context context.Context
 }
 
 // RateLimit returns a sliding-window rate limiter middleware.
 //
 //	middleware.RateLimit(100, time.Minute)  // 100 req/min per IP
 func RateLimit(max int, window time.Duration, opts ...RateLimitConfig) onihttp.MiddlewareFunc {
+	retryAfter := strconv.Itoa(int(window.Seconds()))
 	cfg := RateLimitConfig{
 		Max:    max,
 		Window: window,
@@ -33,12 +39,13 @@ func RateLimit(max int, window time.Duration, opts ...RateLimitConfig) onihttp.M
 			return c.IP()
 		},
 		OnExceeded: func(c *onihttp.Context) error {
-			c.Response.Header().Set("Retry-After", fmt.Sprintf("%.0f", window.Seconds()))
+			c.Response.Header().Set("Retry-After", retryAfter)
 			return c.JSON(http.StatusTooManyRequests, onihttp.Map{
 				"error":       "rate limit exceeded",
 				"retry_after": window.Seconds(),
 			})
 		},
+		Context: context.Background(),
 	}
 	if len(opts) > 0 {
 		o := opts[0]
@@ -48,18 +55,27 @@ func RateLimit(max int, window time.Duration, opts ...RateLimitConfig) onihttp.M
 		if o.OnExceeded != nil {
 			cfg.OnExceeded = o.OnExceeded
 		}
+		if o.Context != nil {
+			cfg.Context = o.Context
+		}
 	}
 
-	store := newSlidingWindowStore(context.Background(), max, window)
+	store := newSlidingWindowStore(cfg.Context, max, window)
+	limitStr := strconv.Itoa(max) // constant per limiter — precomputed
 
 	return func(next onihttp.HandlerFunc) onihttp.HandlerFunc {
 		return func(c *onihttp.Context) error {
 			key := cfg.KeyFunc(c)
-			if !store.Allow(key) {
+			allowed, remaining, reset := store.Allow(key)
+
+			h := c.Response.Header()
+			h.Set("X-RateLimit-Limit", limitStr)
+			h.Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+			h.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+
+			if !allowed {
 				return cfg.OnExceeded(c)
 			}
-			c.Response.Header().Set("X-RateLimit-Limit", fmt.Sprintf("%d", max))
-			c.Response.Header().Set("X-RateLimit-Remaining", fmt.Sprintf("%d", store.Remaining(key)))
 			return next(c)
 		}
 	}
@@ -79,20 +95,28 @@ type slidingWindowStore struct {
 	entries map[string]*windowEntry
 	max     int
 	window  time.Duration
+	done    chan struct{} // closed when the cleanup goroutine exits
 }
 
+// newSlidingWindowStore creates the store and starts its background cleanup
+// goroutine. The goroutine exits when ctx is canceled.
 func newSlidingWindowStore(ctx context.Context, max int, window time.Duration) *slidingWindowStore {
 	s := &slidingWindowStore{
 		entries: make(map[string]*windowEntry),
 		max:     max,
 		window:  window,
+		done:    make(chan struct{}),
 	}
 	go s.cleanup(ctx)
 	return s
 }
 
-// Allow returns true if the request is within the rate limit, recording the timestamp.
-func (s *slidingWindowStore) Allow(key string) bool {
+// Allow reports whether the request is within the rate limit, recording the
+// timestamp when it is. It also returns the number of remaining requests in
+// the current window and the time the window resets (when the oldest recorded
+// request falls out of the window) — all computed in a single pass under the
+// entry lock.
+func (s *slidingWindowStore) Allow(key string) (allowed bool, remaining int, reset time.Time) {
 	entry := s.getOrCreate(key)
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
@@ -110,29 +134,15 @@ func (s *slidingWindowStore) Allow(key string) bool {
 	entry.timestamps = valid
 
 	if len(entry.timestamps) >= s.max {
-		return false
+		return false, 0, entry.timestamps[0].Add(s.window)
 	}
 	entry.timestamps = append(entry.timestamps, now)
-	return true
-}
 
-// Remaining returns the number of remaining requests in the current window.
-func (s *slidingWindowStore) Remaining(key string) int {
-	entry := s.getOrCreate(key)
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-	cutoff := time.Now().Add(-s.window)
-	count := 0
-	for _, t := range entry.timestamps {
-		if t.After(cutoff) {
-			count++
-		}
-	}
-	remaining := s.max - count
+	remaining = s.max - len(entry.timestamps)
 	if remaining < 0 {
-		return 0
+		remaining = 0
 	}
-	return remaining
+	return true, remaining, entry.timestamps[0].Add(s.window)
 }
 
 func (s *slidingWindowStore) getOrCreate(key string) *windowEntry {
@@ -152,6 +162,7 @@ func (s *slidingWindowStore) getOrCreate(key string) *windowEntry {
 }
 
 func (s *slidingWindowStore) cleanup(ctx context.Context) {
+	defer close(s.done)
 	ticker := time.NewTicker(s.window)
 	defer ticker.Stop()
 	for {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"time"
 
@@ -13,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 )
 
 // S3Config holds credentials and settings for an S3-compatible object store.
@@ -122,7 +122,10 @@ func (s *S3) Delete(ctx context.Context, path string) error {
 		Bucket: aws.String(s.cfg.Bucket),
 		Key:    aws.String(path),
 	})
-	return err
+	if err != nil {
+		return fmt.Errorf("storage/s3: delete %q: %w", path, err)
+	}
+	return nil
 }
 
 func (s *S3) Exists(ctx context.Context, path string) (bool, error) {
@@ -144,11 +147,18 @@ func (s *S3) Exists(ctx context.Context, path string) (bool, error) {
 	return true, nil
 }
 
+// escapeKey percent-encodes an object key for use in a URL path, preserving
+// "/" separators (e.g. "dir/file name.txt" -> "dir/file%20name.txt").
+func escapeKey(key string) string {
+	return (&url.URL{Path: key}).EscapedPath()
+}
+
 func (s *S3) URL(path string) string {
+	key := escapeKey(strings.TrimLeft(path, "/"))
 	if s.cfg.BaseURL != "" {
-		return strings.TrimRight(s.cfg.BaseURL, "/") + "/" + strings.TrimLeft(path, "/")
+		return strings.TrimRight(s.cfg.BaseURL, "/") + "/" + key
 	}
-	return fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", s.cfg.Bucket, s.cfg.Region, path)
+	return fmt.Sprintf("https://%s.s3.%s.amazonaws.com/%s", s.cfg.Bucket, s.cfg.Region, key)
 }
 
 func (s *S3) SignedURL(ctx context.Context, path string, ttl time.Duration) (string, error) {
@@ -188,7 +198,7 @@ func (s *S3) Size(ctx context.Context, path string) (int64, error) {
 		Key:    aws.String(path),
 	})
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("storage/s3: size %q: %w", path, err)
 	}
 	if out.ContentLength != nil {
 		return *out.ContentLength, nil
@@ -197,13 +207,18 @@ func (s *S3) Size(ctx context.Context, path string) (int64, error) {
 }
 
 func (s *S3) Copy(ctx context.Context, src, dst string) error {
-	source := fmt.Sprintf("%s/%s", s.cfg.Bucket, src)
+	// CopySource must be URL-encoded; keys containing spaces or other reserved
+	// characters break the request otherwise.
+	source := escapeKey(s.cfg.Bucket + "/" + strings.TrimLeft(src, "/"))
 	_, err := s.client.CopyObject(ctx, &s3.CopyObjectInput{
 		Bucket:     aws.String(s.cfg.Bucket),
 		CopySource: aws.String(source),
 		Key:        aws.String(dst),
 	})
-	return err
+	if err != nil {
+		return fmt.Errorf("storage/s3: copy %q -> %q: %w", src, dst, err)
+	}
+	return nil
 }
 
 func (s *S3) Move(ctx context.Context, src, dst string) error {
@@ -212,6 +227,3 @@ func (s *S3) Move(ctx context.Context, src, dst string) error {
 	}
 	return s.Delete(ctx, src)
 }
-
-// ensure v4 is referenced (it's transitively required by aws-sdk-go-v2)
-var _ = v4.NewSigner

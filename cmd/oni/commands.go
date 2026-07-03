@@ -27,12 +27,14 @@ var newCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		frontend, _ := cmd.Flags().GetBool("frontend")
-		return scaffoldNew(args[0], frontend)
+		force, _ := cmd.Flags().GetBool("force")
+		return scaffoldNew(args[0], frontend, force)
 	},
 }
 
 func init() {
 	newCmd.Flags().Bool("frontend", false, "include Vite + TypeScript + Tailwind CSS frontend")
+	newCmd.Flags().Bool("force", false, "overwrite the target directory if it already exists")
 }
 
 // ─────────────────────────── oni serve ────────────────────────────
@@ -495,6 +497,14 @@ func runAppCommand(cmd string) error {
 }
 
 func makeStub(kind, name string) error {
+	return makeStubAt(kind, name, time.Now())
+}
+
+// makeStubAt renders a stub using a single, caller-supplied timestamp so the
+// generated filename and any timestamp baked into the file's contents/type name
+// always agree (they would otherwise drift if the wall clock ticked between the
+// two separate time.Now() calls).
+func makeStubAt(kind, name string, now time.Time) error {
 	content, err := stubs.Read(kind)
 	if err != nil {
 		return err
@@ -503,13 +513,19 @@ func makeStub(kind, name string) error {
 	if err != nil {
 		return err
 	}
+	nameSnake := toSnakeCase(name)
 	data := map[string]any{
 		"Name":      toPascalCase(name),
-		"NameSnake": toSnakeCase(name),
-		"Timestamp": time.Now().Format("20060102150405"),
-		"Date":      time.Now().Format("2006-01-02"),
+		"NameSnake": nameSnake,
+		// Table is the SQL table name a migration should operate on. For an
+		// artisan-style migration name like "create_posts_table" it resolves to
+		// "posts"; otherwise it falls back to the snake name so blank migrations
+		// still render.
+		"Table":     migrationTableName(nameSnake),
+		"Timestamp": now.Format("20060102150405"),
+		"Date":      now.Format("2006-01-02"),
 	}
-	dir, filename := stubOutputPath(kind, name)
+	dir, filename := stubOutputPathAt(kind, name, now)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
@@ -527,8 +543,12 @@ func makeStub(kind, name string) error {
 }
 
 func stubOutputPath(kind, name string) (dir, filename string) {
+	return stubOutputPathAt(kind, name, time.Now())
+}
+
+func stubOutputPathAt(kind, name string, now time.Time) (dir, filename string) {
 	snake := toSnakeCase(name)
-	ts := time.Now().Format("20060102150405")
+	ts := now.Format("20060102150405")
 	switch kind {
 	case "controller":
 		return filepath.Join("app", "http", "controllers"), snake + "_controller.go"
@@ -555,7 +575,10 @@ func stubOutputPath(kind, name string) (dir, filename string) {
 	}
 }
 
-func scaffoldNew(name string, frontend bool) error {
+func scaffoldNew(name string, frontend, force bool) error {
+	if _, err := os.Stat(name); err == nil && !force {
+		return fmt.Errorf("directory %q already exists (use --force to overwrite)", name)
+	}
 	dirs := []string{
 		"app/http/controllers", "app/http/middleware",
 		"app/models", "app/jobs", "app/mail", "app/policies",
@@ -674,6 +697,21 @@ func updateEnvKey(envFile, key, value string) {
 		lines = append(lines, key+"="+value)
 	}
 	_ = os.WriteFile(envFile, []byte(strings.Join(lines, "\n")), 0644)
+}
+
+// migrationTableName derives the SQL table name from a migration's snake-case
+// name. It understands the artisan-style "create_<table>_table" convention
+// (returning "<table>"), so `make:model Post -m` — which generates a migration
+// named "create_posts_table" — produces the correct table "posts" instead of
+// the doubled-up "create_posts_tables". Any other name is returned unchanged so
+// blank migrations still render sensibly.
+func migrationTableName(snake string) string {
+	if inner := strings.TrimPrefix(snake, "create_"); inner != snake {
+		if table := strings.TrimSuffix(inner, "_table"); table != inner && table != "" {
+			return table
+		}
+	}
+	return snake
 }
 
 func toPascalCase(s string) string {

@@ -3,6 +3,9 @@
 package metrics
 
 import (
+	"bufio"
+	"errors"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -191,3 +194,26 @@ func (rr *responseRecorder) WriteHeader(code int) {
 	rr.status = code
 	rr.ResponseWriter.WriteHeader(code)
 }
+
+// Flush implements http.Flusher so streaming responses (SSE, chunked output)
+// keep working through the metrics middleware.
+func (rr *responseRecorder) Flush() {
+	if f, ok := rr.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Hijack implements http.Hijacker so WebSocket upgrades reach the underlying
+// connection through the metrics middleware. Wrapping the ResponseWriter
+// would otherwise hide the Hijacker and break every upgrade.
+func (rr *responseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hj, ok := rr.ResponseWriter.(http.Hijacker); ok {
+		return hj.Hijack()
+	}
+	return nil, nil, errors.New("metrics: underlying ResponseWriter does not implement http.Hijacker")
+}
+
+// Unwrap exposes the wrapped writer for http.ResponseController, which can
+// then find any interface (Flusher, Hijacker, deadlines) the recorder itself
+// doesn't re-implement.
+func (rr *responseRecorder) Unwrap() http.ResponseWriter { return rr.ResponseWriter }

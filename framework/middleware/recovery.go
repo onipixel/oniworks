@@ -32,6 +32,14 @@ func Recovery(opts ...RecoveryConfig) onihttp.MiddlewareFunc {
 		return func(c *onihttp.Context) (err error) {
 			defer func() {
 				if r := recover(); r != nil {
+					if r == http.ErrAbortHandler {
+						// stdlib convention: http.ErrAbortHandler is the
+						// sentinel a handler panics with to abort a response
+						// cleanly (used by httputil.ReverseProxy). net/http
+						// recognizes it and suppresses the stack trace —
+						// re-panic instead of logging it as an error.
+						panic(r)
+					}
 					stack := debug.Stack()
 					cfg.Logger.Error("panic recovered",
 						"error", fmt.Sprintf("%v", r),

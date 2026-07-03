@@ -52,7 +52,7 @@ func TestScaffoldedAppBuilds(t *testing.T) {
 	}
 	defer os.Chdir(orig)
 
-	if err := scaffoldNew("myapp", false); err != nil {
+	if err := scaffoldNew("myapp", false, false); err != nil {
 		t.Fatalf("scaffoldNew: %v", err)
 	}
 

@@ -6,13 +6,24 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 )
 
+// ErrNotFound is returned by Store.Get when no session exists for the given
+// ID (or it has expired). It lets the Manager distinguish "no session" —
+// which should transparently create a fresh one — from a real store failure,
+// which must be surfaced instead of silently logging users out.
+var ErrNotFound = errors.New("session: not found")
+
 // Store is the interface all session stores must implement.
 type Store interface {
+	// Get returns the session data for id. When no session exists (or it has
+	// expired) it should return ErrNotFound; returning (nil, nil) is also
+	// accepted for backward compatibility. Any other error is treated as a
+	// store failure and propagated to the caller.
 	Get(ctx context.Context, id string) (map[string]any, error)
 	Set(ctx context.Context, id string, data map[string]any, ttl time.Duration) error
 	Delete(ctx context.Context, id string) error
@@ -67,7 +78,10 @@ func NewManager(store Store, cfg ...Config) *Manager {
 	return &Manager{store: store, cfg: c}
 }
 
-// Start reads or creates the session for the current request.
+// Start reads or creates the session for the current request. A missing or
+// expired session transparently creates a fresh one; a store failure (e.g. a
+// transient backend outage) is returned as an error so callers don't silently
+// log users out.
 func (m *Manager) Start(ctx context.Context, r *http.Request, w http.ResponseWriter) (*Session, error) {
 	cookie, err := r.Cookie(m.cfg.CookieName)
 	if err != nil || cookie.Value == "" {
@@ -75,7 +89,14 @@ func (m *Manager) Start(ctx context.Context, r *http.Request, w http.ResponseWri
 	}
 
 	data, err := m.store.Get(ctx, cookie.Value)
-	if err != nil || data == nil {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return m.create(ctx, w)
+		}
+		return nil, fmt.Errorf("session: load: %w", err)
+	}
+	if data == nil {
+		// Legacy stores signal "not found" with (nil, nil).
 		return m.create(ctx, w)
 	}
 

@@ -10,10 +10,3 @@ type ServiceProvider interface {
 	// Boot is called after all providers have been registered. Safe to resolve services.
 	Boot(app *Application)
 }
-
-// DeferrableProvider is an optional interface providers can implement to signal that
-// they only need to be registered when one of their provided services is requested.
-type DeferrableProvider interface {
-	ServiceProvider
-	Provides() []string
-}

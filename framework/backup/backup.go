@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/onipixel/oniworks/framework/storage"
 )
 
 // Driver represents a database dialect.
@@ -64,6 +66,16 @@ func New(cfg Config) *Manager {
 
 // Backup creates a compressed backup and returns the file path.
 func (m *Manager) Backup(ctx context.Context) (string, error) {
+	var cmd *exec.Cmd
+	switch m.cfg.Driver {
+	case DriverPostgres:
+		cmd = m.pgDumpCmd(ctx)
+	case DriverMySQL:
+		cmd = m.mysqlDumpCmd(ctx)
+	default:
+		return "", fmt.Errorf("backup: unsupported driver %q", m.cfg.Driver)
+	}
+
 	if err := os.MkdirAll(m.cfg.BackupDir, 0o750); err != nil {
 		return "", fmt.Errorf("backup: mkdir: %w", err)
 	}
@@ -76,36 +88,43 @@ func (m *Manager) Backup(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("backup: create file: %w", err)
 	}
-	defer f.Close()
 
 	gz := gzip.NewWriter(f)
-	defer gz.Close()
-
-	var cmd *exec.Cmd
-	switch m.cfg.Driver {
-	case DriverPostgres:
-		cmd = m.pgDumpCmd(ctx)
-	case DriverMySQL:
-		cmd = m.mysqlDumpCmd(ctx)
-	default:
-		return "", fmt.Errorf("backup: unsupported driver %q", m.cfg.Driver)
-	}
 
 	cmd.Stdout = gz
 	cmd.Stderr = logWriter{log: m.logger}
 
+	// fail closes everything and removes the partial file (the file must be
+	// closed before os.Remove — Windows cannot delete an open file).
+	fail := func(step string, err error) (string, error) {
+		_ = gz.Close()
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("backup: %s: %w", step, err)
+	}
+
 	m.logger.Info("backup: starting", "db", m.cfg.DBName, "file", path)
 	if err := cmd.Run(); err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("backup: dump failed: %w", err)
+		return fail("dump failed", err)
 	}
 
 	if err := gz.Close(); err != nil {
-		return "", fmt.Errorf("backup: compress: %w", err)
+		return fail("compress", err)
+	}
+	// Sync so the backup is durable on disk before we report success.
+	if err := f.Sync(); err != nil {
+		return fail("sync", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("backup: close: %w", err)
 	}
 
-	fi, _ := os.Stat(path)
-	m.logger.Info("backup: complete", "file", path, "size", fi.Size())
+	if fi, err := os.Stat(path); err == nil {
+		m.logger.Info("backup: complete", "file", path, "size", fi.Size())
+	} else {
+		m.logger.Info("backup: complete", "file", path)
+	}
 	return path, nil
 }
 
@@ -159,7 +178,11 @@ func (m *Manager) List() ([]BackupFile, error) {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql.gz") {
 			continue
 		}
-		info, _ := e.Info()
+		info, err := e.Info()
+		if err != nil {
+			// File vanished between ReadDir and Info; skip it.
+			continue
+		}
 		files = append(files, BackupFile{
 			Name: e.Name(),
 			Path: filepath.Join(m.cfg.BackupDir, e.Name()),
@@ -247,16 +270,9 @@ func (lw logWriter) Write(p []byte) (int, error) {
 
 // ─────────────────────────── Storage upload helpers ───────────────
 
-// Uploader is an interface for pushing a backup to remote storage.
-type Uploader interface {
-	Put(ctx context.Context, path string, r io.Reader, opts ...any) error
-}
-
 // Upload compresses and streams a dump directly to a remote disk.
 // This is more memory-efficient than writing to disk first.
-func Upload(ctx context.Context, m *Manager, disk interface {
-	Put(ctx context.Context, path string, r io.Reader) error
-}, remotePath string) error {
+func Upload(ctx context.Context, m *Manager, disk storage.Disk, remotePath string) error {
 	pr, pw := io.Pipe()
 
 	errCh := make(chan error, 1)
@@ -269,8 +285,9 @@ func Upload(ctx context.Context, m *Manager, disk interface {
 		case DriverMySQL:
 			cmd = m.mysqlDumpCmd(ctx)
 		default:
-			_ = pw.CloseWithError(fmt.Errorf("unsupported driver"))
-			errCh <- fmt.Errorf("unsupported driver")
+			err := fmt.Errorf("backup: unsupported driver %q", m.cfg.Driver)
+			_ = pw.CloseWithError(err)
+			errCh <- err
 			return
 		}
 		cmd.Stdout = gz
@@ -280,12 +297,20 @@ func Upload(ctx context.Context, m *Manager, disk interface {
 			errCh <- err
 			return
 		}
-		_ = gz.Close()
+		if err := gz.Close(); err != nil {
+			_ = pw.CloseWithError(err)
+			errCh <- err
+			return
+		}
 		_ = pw.Close()
 		errCh <- nil
 	}()
 
 	if err := disk.Put(ctx, remotePath, pr); err != nil {
+		// Close the read side so the dump goroutine's writes fail immediately
+		// instead of blocking forever (which would leak the child process).
+		_ = pr.CloseWithError(err)
+		<-errCh // reap the goroutine before returning
 		return err
 	}
 	return <-errCh

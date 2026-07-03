@@ -27,6 +27,12 @@ type redisDelta struct {
 	Value     json.RawMessage `json:"v,omitempty"`
 	ExpiresAt int64           `json:"exp,omitempty"` // unix nano
 	Topic     string          `json:"tp,omitempty"`
+	// Origin is the nodeID that published this delta. Used to drop our own
+	// messages, which Redis fans back to every subscriber (including us).
+	Origin string `json:"o,omitempty"`
+	// Clock carries the sender's vector clock so remote sets keep their real
+	// clock for last-write-wins instead of an empty (always-losing) clock.
+	Clock *ClockValue `json:"c,omitempty"`
 }
 
 func newRedisSyncAdapter(store *Store, redisURL string) *redisSyncAdapter {
@@ -71,6 +77,11 @@ func (a *redisSyncAdapter) applyMsg(raw string) {
 		a.logger.Warn("memory: redis sync: bad message", "error", err)
 		return
 	}
+	// Redis delivers our own publishes back to us. Drop them, otherwise every
+	// local Publish/Set is applied twice on the originating node.
+	if delta.Origin != "" && delta.Origin == a.store.nodeID {
+		return
+	}
 	switch delta.Type {
 	case "set":
 		var value any
@@ -81,7 +92,11 @@ func (a *redisSyncAdapter) applyMsg(raw string) {
 		if delta.ExpiresAt > 0 {
 			exp = time.Unix(0, delta.ExpiresAt)
 		}
-		a.store.applyRemoteSet(delta.Key, value, exp, ClockValue{})
+		clock := ClockValue{}
+		if delta.Clock != nil {
+			clock = *delta.Clock
+		}
+		a.store.applyRemoteSet(delta.Key, value, exp, clock)
 	case "delete":
 		a.store.applyRemoteDelete(delta.Key)
 	case "publish":
@@ -109,16 +124,24 @@ func (a *redisSyncAdapter) broadcastSet(key string, e *entry) {
 	if !e.ExpiresAt.IsZero() {
 		exp = e.ExpiresAt.UnixNano()
 	}
-	a.publish(redisDelta{Type: "set", Key: key, Value: json.RawMessage(b), ExpiresAt: exp})
+	clock := e.Clock
+	a.publish(redisDelta{
+		Type:      "set",
+		Key:       key,
+		Value:     json.RawMessage(b),
+		ExpiresAt: exp,
+		Origin:    a.store.nodeID,
+		Clock:     &clock,
+	})
 }
 
 func (a *redisSyncAdapter) broadcastDelete(key string) {
-	a.publish(redisDelta{Type: "delete", Key: key})
+	a.publish(redisDelta{Type: "delete", Key: key, Origin: a.store.nodeID})
 }
 
 func (a *redisSyncAdapter) broadcastPublish(topic string, payload any) {
 	b, _ := json.Marshal(payload)
-	a.publish(redisDelta{Type: "publish", Topic: topic, Value: json.RawMessage(b)})
+	a.publish(redisDelta{Type: "publish", Topic: topic, Value: json.RawMessage(b), Origin: a.store.nodeID})
 }
 
 func (a *redisSyncAdapter) stop() {

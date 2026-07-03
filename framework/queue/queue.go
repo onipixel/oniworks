@@ -16,14 +16,24 @@ import (
 )
 
 // Driver is the backend for storing and retrieving queue payloads.
+//
+// Delivery contract: Pop reserves a payload rather than discarding it. The
+// driver keeps tracking a popped payload until exactly one of Ack, Release, or
+// Dead is called for it; if the worker crashes before that, the driver's
+// reaper re-queues the payload once its visibility timeout expires. This gives
+// at-least-once semantics instead of losing jobs on crash.
 type Driver interface {
 	// Push enqueues a payload on the named queue.
 	Push(ctx context.Context, queue string, p *Payload) error
-	// Pop removes and returns the next ready payload, or nil if empty/not ready.
+	// Pop reserves and returns the next ready payload, or nil if empty/not ready.
 	Pop(ctx context.Context, queue string) (*Payload, error)
-	// Dead moves a failed payload to the dead-letter queue.
+	// Ack marks a previously popped payload as successfully processed and
+	// drops it from in-flight tracking.
+	Ack(ctx context.Context, p *Payload) error
+	// Dead moves a failed payload to the dead-letter queue (clearing its reservation).
 	Dead(ctx context.Context, p *Payload) error
-	// Release re-queues a payload with an updated AvailableAt for retry.
+	// Release re-queues a payload with an updated AvailableAt for retry
+	// (clearing its reservation).
 	Release(ctx context.Context, p *Payload, delay time.Duration) error
 }
 
@@ -78,7 +88,10 @@ func NewManager(driver Driver, opts Options) *Manager {
 //	m.Dispatch(ctx, "default", &SendEmail{To: "user@example.com"}, 0)
 //	m.Dispatch(ctx, "default", &SendEmail{...}, 5*time.Minute) // delayed
 func (m *Manager) Dispatch(ctx context.Context, queue string, job Job, delay time.Duration, opts ...DispatchOpts) error {
-	class := fmt.Sprintf("%T", job)
+	// Stamp the canonical (bare) class name so it matches how jobs Register.
+	// fmt.Sprintf("%T", job) would produce "*pkg.Type" which never matches the
+	// registry and dead-letters every job on Unmarshal.
+	class := CanonicalName(job)
 	data, err := json.Marshal(job)
 	if err != nil {
 		return fmt.Errorf("queue: marshal job: %w", err)
@@ -138,13 +151,29 @@ func (m *Manager) worker() {
 func (m *Manager) processAll() {
 	for _, q := range m.opts.Queues {
 		for {
+			// Stop draining promptly once shutdown has begun so a canceled
+			// worker doesn't keep pulling jobs it can't finish.
+			if m.ctx.Err() != nil {
+				return
+			}
 			p, err := m.driver.Pop(m.ctx, q)
-			if err != nil || p == nil {
+			if err != nil {
+				m.logger.Error("queue: pop failed", "queue", q, "error", err)
+				break
+			}
+			if p == nil {
 				break
 			}
 			m.process(p)
 		}
 	}
+}
+
+// graceContext returns a short-lived context for requeue/dead-letter writes so
+// they survive Stop() cancelling m.ctx (otherwise an in-flight job's Release
+// runs with a canceled context, errors, and the job is lost).
+func graceContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
 }
 
 func (m *Manager) process(p *Payload) {
@@ -154,7 +183,11 @@ func (m *Manager) process(p *Payload) {
 	job, err := p.Unmarshal()
 	if err != nil {
 		m.logger.Error("queue: failed to unmarshal job, sending to dead-letter", "id", p.ID, "error", err)
-		_ = m.driver.Dead(m.ctx, p)
+		gctx, gcancel := graceContext()
+		if derr := m.driver.Dead(gctx, p); derr != nil {
+			m.logger.Error("queue: dead-letter failed", "id", p.ID, "error", derr)
+		}
+		gcancel()
 		return
 	}
 
@@ -166,15 +199,32 @@ func (m *Manager) process(p *Payload) {
 
 		if p.Attempts >= p.MaxAttempts {
 			m.logger.Error("queue: job exceeded max attempts, dead-lettering", "id", p.ID)
-			_ = m.driver.Dead(m.ctx, p)
+			gctx, gcancel := graceContext()
+			if derr := m.driver.Dead(gctx, p); derr != nil {
+				m.logger.Error("queue: dead-letter failed", "id", p.ID, "error", derr)
+			}
+			gcancel()
 			return
 		}
 
-		// Exponential backoff: 2^attempt seconds
-		backoff := time.Duration(1<<uint(p.Attempts)) * time.Second
-		_ = m.driver.Release(m.ctx, p, backoff)
+		// Exponential backoff: 2^attempt seconds, capped so large MaxAttempts
+		// can't overflow the shift or schedule an absurd delay.
+		backoff := backoffFor(p.Attempts)
+		gctx, gcancel := graceContext()
+		if rerr := m.driver.Release(gctx, p, backoff); rerr != nil {
+			m.logger.Error("queue: release (requeue) failed", "id", p.ID, "error", rerr)
+		}
+		gcancel()
 		return
 	}
+
+	// Acknowledge so the driver drops the reservation; otherwise the reaper
+	// would redeliver the job after its visibility timeout.
+	gctx, gcancel := graceContext()
+	if aerr := m.driver.Ack(gctx, p); aerr != nil {
+		m.logger.Error("queue: ack failed (job may be redelivered)", "id", p.ID, "error", aerr)
+	}
+	gcancel()
 
 	m.logger.Debug("queue: job succeeded", "id", p.ID, "class", p.Class)
 }
@@ -190,6 +240,29 @@ func safeHandle(ctx context.Context, job Job) (err error) {
 		}
 	}()
 	return job.Handle(ctx)
+}
+
+// maxBackoff caps the exponential retry delay so a large attempt count can't
+// overflow the 1<<attempts shift or schedule a job absurdly far in the future.
+const maxBackoff = time.Hour
+
+// backoffFor returns the exponential backoff (2^attempt seconds) for the given
+// attempt number, saturating at maxBackoff. It never overflows regardless of
+// how large attempt is.
+func backoffFor(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	// 2^attempt seconds exceeds maxBackoff once attempt is past ~12; short-circuit
+	// before the shift can overflow.
+	if attempt >= 62 {
+		return maxBackoff
+	}
+	d := time.Duration(uint64(1)<<uint(attempt)) * time.Second
+	if d <= 0 || d > maxBackoff {
+		return maxBackoff
+	}
+	return d
 }
 
 func newID() string {

@@ -7,29 +7,34 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	onihttp "github.com/onipixel/oniworks/framework/http"
 )
 
-// Router is the OniWorks HTTP router. It matches incoming requests against
-// registered routes and dispatches them through the middleware chain.
+// Router is the OniWorks HTTP router. It matches incoming requests against a
+// per-method segment tree and dispatches them through a precomposed middleware
+// chain. Route matching is O(path depth), independent of the number of routes.
 type Router struct {
 	mu          sync.RWMutex
-	routes      map[string][]*compiledRoute // method → routes
-	allRoutes   []*Route
+	trees       map[string]*tree // method → routing tree
+	allRoutes   []*compiledRoute
 	namedRoutes map[string]*compiledRoute
-	middleware  []onihttp.MiddlewareFunc
 
-	// notFoundHandler is called when no route matches.
+	// globalMW holds router-wide middleware behind an atomic pointer so the
+	// request path reads it without locking. Use replaces it copy-on-write and
+	// bumps mwGen, invalidating cached per-route chains.
+	globalMW atomic.Pointer[[]onihttp.MiddlewareFunc]
+	mwGen    atomic.Uint64
+
 	notFoundHandler onihttp.HandlerFunc
-	// errorHandler is called when a handler returns a non-nil error.
-	errorHandler func(*onihttp.Context, error)
+	errorHandler    func(*onihttp.Context, error)
 }
 
 // New creates a new Router with sensible defaults.
 func New() *Router {
 	r := &Router{
-		routes:      make(map[string][]*compiledRoute),
+		trees:       make(map[string]*tree),
 		namedRoutes: make(map[string]*compiledRoute),
 	}
 	r.notFoundHandler = defaultNotFound
@@ -39,8 +44,17 @@ func New() *Router {
 
 // Use appends global middleware that runs before every route handler.
 func (r *Router) Use(mw ...onihttp.MiddlewareFunc) {
+	if len(mw) == 0 {
+		return
+	}
 	r.mu.Lock()
-	r.middleware = append(r.middleware, mw...)
+	var s []onihttp.MiddlewareFunc
+	if cur := r.globalMW.Load(); cur != nil {
+		s = append(s, *cur...)
+	}
+	s = append(s, mw...)
+	r.globalMW.Store(&s)
+	r.mwGen.Add(1) // invalidate cached route chains
 	r.mu.Unlock()
 }
 
@@ -87,36 +101,43 @@ func (r *Router) Any(path string, handler onihttp.HandlerFunc, mw ...onihttp.Mid
 }
 
 // NotFound sets a custom handler for unmatched routes.
-func (r *Router) NotFound(h onihttp.HandlerFunc) { r.notFoundHandler = h }
+func (r *Router) NotFound(h onihttp.HandlerFunc) {
+	r.mu.Lock()
+	r.notFoundHandler = h
+	r.mu.Unlock()
+}
 
 // OnError sets a global error handler invoked when a handler returns error.
-func (r *Router) OnError(h func(*onihttp.Context, error)) { r.errorHandler = h }
+func (r *Router) OnError(h func(*onihttp.Context, error)) {
+	r.mu.Lock()
+	r.errorHandler = h
+	r.mu.Unlock()
+}
 
 // addRoute registers a route internally and returns the *Route for chaining.
 func (r *Router) addRoute(method, pattern string, handler onihttp.HandlerFunc, mw []onihttp.MiddlewareFunc) *Route {
 	cr := &compiledRoute{
-		method:     strings.ToUpper(method),
-		pattern:    pattern,
-		segments:   parsePattern(pattern),
-		handler:    handler,
-		middleware: mw,
+		method:   strings.ToUpper(method),
+		pattern:  pattern,
+		segments: parsePattern(pattern),
+		handler:  handler,
 	}
-	route := &Route{
-		method:      cr.method,
-		path:        pattern,
-		handler:     handler,
-		middlewares: mw,
+	if len(mw) > 0 {
+		cp := append([]onihttp.MiddlewareFunc(nil), mw...)
+		cr.mw.Store(&cp)
 	}
 
 	r.mu.Lock()
-	r.routes[cr.method] = append(r.routes[cr.method], cr)
-	r.allRoutes = append(r.allRoutes, route)
+	t := r.trees[cr.method]
+	if t == nil {
+		t = &tree{}
+		r.trees[cr.method] = t
+	}
+	t.insert(cr)
+	r.allRoutes = append(r.allRoutes, cr)
 	r.mu.Unlock()
 
-	// hook the compiled route back so Name() can register it
-	route.compiled = cr
-	route.router = r
-	return route
+	return &Route{compiled: cr, router: r}
 }
 
 // URL generates a URL for a named route, substituting params.
@@ -151,6 +172,9 @@ func (r *Router) URL(name string, params ...string) (string, error) {
 			b.WriteString(seg.lit)
 		}
 	}
+	if b.Len() == 0 {
+		return "/", nil
+	}
 	return b.String(), nil
 }
 
@@ -159,7 +183,9 @@ func (r *Router) Routes() []*Route {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]*Route, len(r.allRoutes))
-	copy(out, r.allRoutes)
+	for i, cr := range r.allRoutes {
+		out[i] = &Route{compiled: cr, router: r}
+	}
 	return out
 }
 
@@ -178,42 +204,46 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		path = "/"
 	}
 
-	// All access to the routes map happens under the read lock (route matching
-	// AND the allowed-methods scan), so a concurrent route registration can
-	// never race with a lock-free map iteration. The lock is released before any
-	// middleware/handler runs.
+	// Tree access is under the read lock so concurrent route registration can
+	// never race a lock-free tree walk. The lock is released before any
+	// middleware/handler runs. globalMW is read lock-free via its atomic ptr.
 	r.mu.RLock()
-	globalMW := r.middleware
-	matchedCR, params := matchRoute(r.routes[req.Method], path)
+	var matched *compiledRoute
+	if t := r.trees[req.Method]; t != nil {
+		matched = t.match(path)
+	}
 	headFallback := false
-	if matchedCR == nil && req.Method == http.MethodHead {
-		// Implicit HEAD → GET: serve the GET handler with the body discarded.
-		matchedCR, params = matchRoute(r.routes[http.MethodGet], path)
-		headFallback = true
+	if matched == nil && req.Method == http.MethodHead {
+		if gt := r.trees[http.MethodGet]; gt != nil {
+			matched = gt.match(path)
+			headFallback = matched != nil
+		}
 	}
 	var allowed []string
-	if matchedCR == nil {
-		allowed = allowedMethods(r.routes, path)
+	if matched == nil {
+		allowed = r.allowedMethods(path)
 	}
+	notFound := r.notFoundHandler
+	onErr := r.errorHandler
 	r.mu.RUnlock()
 
-	if matchedCR == nil {
-		// The path may exist under other methods → 405 / auto-OPTIONS rather than
-		// 404. Both run through the global middleware so that, e.g., the CORS
-		// middleware can answer preflight (OPTIONS) requests itself.
-		c := onihttp.NewContext(w, req, nil)
+	if matched == nil {
+		// The path may exist under other methods → 405 / auto-OPTIONS rather
+		// than 404. These still run global middleware so CORS can answer
+		// preflight (OPTIONS) requests itself.
+		c := onihttp.AcquireContext(w, req)
+		defer onihttp.ReleaseContext(c)
 		var handler onihttp.HandlerFunc
-		if len(allowed) > 0 {
-			if req.Method == http.MethodOptions {
-				handler = autoOptions(allowed)
-			} else {
-				handler = methodNotAllowed(allowed)
-			}
-		} else {
-			handler = r.notFoundHandler
+		switch {
+		case len(allowed) > 0 && req.Method == http.MethodOptions:
+			handler = autoOptions(allowed)
+		case len(allowed) > 0:
+			handler = methodNotAllowed(allowed)
+		default:
+			handler = notFound
 		}
-		if err := r.runWithMiddleware(c, globalMW, handler); err != nil {
-			r.errorHandler(c, err)
+		if err := r.globalChain(handler)(c); err != nil {
+			onErr(c, err)
 		}
 		return
 	}
@@ -221,44 +251,64 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if headFallback {
 		w = &headWriter{ResponseWriter: w}
 	}
-	c := onihttp.NewContext(w, req, params)
+	c := onihttp.AcquireContext(w, req)
+	defer onihttp.ReleaseContext(c)
+	fillParams(matched, path, c)
 
-	// Build middleware chain: global → route-level → handler
-	allMW := make([]onihttp.MiddlewareFunc, 0, len(globalMW)+len(matchedCR.middleware))
-	allMW = append(allMW, globalMW...)
-	allMW = append(allMW, matchedCR.middleware...)
-
-	if err := r.runWithMiddleware(c, allMW, matchedCR.handler); err != nil {
-		r.errorHandler(c, err)
+	if err := r.chainFor(matched)(c); err != nil {
+		onErr(c, err)
 	}
 }
 
-// matchRoute returns the first compiled route that matches path, with params.
-func matchRoute(routes []*compiledRoute, path string) (*compiledRoute, map[string]string) {
-	for _, cr := range routes {
-		if p, ok := cr.match(path); ok {
-			return cr, p
+// chainFor returns the composed global→route→handler pipeline for cr, building
+// and caching it on first use (and after any Use that bumps mwGen).
+func (r *Router) chainFor(cr *compiledRoute) onihttp.HandlerFunc {
+	gen := r.mwGen.Load()
+	if bc := cr.chain.Load(); bc != nil && bc.gen == gen {
+		return bc.h
+	}
+	h := cr.handler
+	if m := cr.mw.Load(); m != nil {
+		route := *m
+		for i := len(route) - 1; i >= 0; i-- {
+			h = route[i](h)
 		}
 	}
-	return nil, nil
+	if g := r.globalMW.Load(); g != nil {
+		global := *g
+		for i := len(global) - 1; i >= 0; i-- {
+			h = global[i](h)
+		}
+	}
+	cr.chain.Store(&builtChain{gen: gen, h: h})
+	return h
+}
+
+// globalChain wraps h in only the global middleware (used for 404/405/OPTIONS).
+func (r *Router) globalChain(h onihttp.HandlerFunc) onihttp.HandlerFunc {
+	if g := r.globalMW.Load(); g != nil {
+		global := *g
+		for i := len(global) - 1; i >= 0; i-- {
+			h = global[i](h)
+		}
+	}
+	return h
 }
 
 // allowedMethods returns the sorted set of HTTP methods registered for path.
-func allowedMethods(byMethod map[string][]*compiledRoute, path string) []string {
+// Caller holds r.mu (at least RLock).
+func (r *Router) allowedMethods(path string) []string {
 	var methods []string
-	for method, routes := range byMethod {
-		if cr, _ := matchRoute(routes, path); cr != nil {
-			methods = append(methods, method)
-		}
-	}
-	// Advertise HEAD wherever GET is allowed (implicit HEAD support).
 	hasGet, hasHead := false, false
-	for _, m := range methods {
-		if m == http.MethodGet {
-			hasGet = true
-		}
-		if m == http.MethodHead {
-			hasHead = true
+	for method, t := range r.trees {
+		if t.match(path) != nil {
+			methods = append(methods, method)
+			if method == http.MethodGet {
+				hasGet = true
+			}
+			if method == http.MethodHead {
+				hasHead = true
+			}
 		}
 	}
 	if hasGet && !hasHead {
@@ -296,14 +346,6 @@ type headWriter struct{ http.ResponseWriter }
 
 func (h *headWriter) Write(b []byte) (int, error) { return len(b), nil }
 
-func (r *Router) runWithMiddleware(c *onihttp.Context, mw []onihttp.MiddlewareFunc, h onihttp.HandlerFunc) error {
-	final := h
-	for i := len(mw) - 1; i >= 0; i-- {
-		final = mw[i](final)
-	}
-	return final(c)
-}
-
 // registerNamed is called by Route.Name() to register the compiled route by name.
 func (r *Router) registerNamed(name string, cr *compiledRoute) {
 	r.mu.Lock()
@@ -319,6 +361,21 @@ func defaultNotFound(c *onihttp.Context) error {
 }
 
 func defaultErrorHandler(c *onihttp.Context, err error) {
+	// Never write to an already-committed response — doing so appends a second
+	// JSON body to whatever the handler already sent (corrupting the payload).
+	if c.Response.Committed() {
+		return
+	}
+
+	var verr *onihttp.ValidationError
+	if errors.As(err, &verr) {
+		_ = c.JSON(http.StatusUnprocessableEntity, onihttp.Map{
+			"message": "validation failed",
+			"errors":  verr.Fields,
+		})
+		return
+	}
+
 	code := http.StatusInternalServerError
 	msg := "internal server error"
 	var httpErr *onihttp.HTTPError

@@ -16,44 +16,58 @@ import (
 // It follows http.TimeoutHandler semantics: the handler writes into an
 // in-memory buffer rather than straight to the socket. If the handler finishes
 // in time, the buffered response is replayed to the real writer; if it times
-// out, a 503 is written and the handler's continued writes are discarded. This
-// guarantees the handler goroutine and the timeout path never write to the
-// underlying ResponseWriter concurrently (the previous implementation raced and
-// could corrupt the response). As with the standard library, a handler that
-// ignores context cancellation may keep running in the background, and response
-// streaming/Hijack are not supported under Timeout.
+// out, a 503 is written and the handler's continued writes are discarded. The
+// handler goroutine gets its own Response wrapping the buffer, so it never
+// shares mutable state with the timeout path — and outer middleware (Logger,
+// Recovery) observe the true final status on c.Response. A panic in the
+// handler is re-raised on the request goroutine so an outer Recovery can catch
+// it (a recover cannot cross goroutines). As with the standard library, a
+// handler that ignores context cancellation may keep running in the
+// background, and response streaming/Hijack are not supported under Timeout.
 func Timeout(d time.Duration) onihttp.MiddlewareFunc {
 	return func(next onihttp.HandlerFunc) onihttp.HandlerFunc {
 		return func(c *onihttp.Context) error {
 			ctx, cancel := context.WithTimeout(c.Ctx(), d)
 			defer cancel()
 
-			real := c.Response.Unwrap()
 			tw := &timeoutWriter{header: make(http.Header), status: http.StatusOK}
 
-			// The handler goroutine shares c.Response; point it at the buffer so
-			// nothing it writes reaches the real socket until we decide to flush.
-			c.Response.Wrap(tw)
+			// Give the handler goroutine its OWN Response wrapping the buffer.
+			// c.Response keeps pointing at the real writer and is only touched
+			// by this (parent) goroutine; the buffer is the only thing the
+			// handler goroutine and the parent share, and it is mutex-guarded.
+			cw := *c.Response
+			cw.Wrap(tw)
 			tc := c.WithContext(ctx)
+			tc.Response = &cw
 
 			done := make(chan error, 1)
-			go func() { done <- next(tc) }()
+			panicChan := make(chan any, 1)
+			go func() {
+				defer func() {
+					if p := recover(); p != nil {
+						panicChan <- p
+					}
+				}()
+				done <- next(tc)
+			}()
 
 			select {
+			case p := <-panicChan:
+				// Re-panic on the request goroutine so an outer Recovery
+				// middleware can catch it; otherwise the panic would kill the
+				// whole process.
+				panic(p)
+
 			case err := <-done:
-				// Handler has fully returned — safe to flush its buffered output.
-				tw.mu.Lock()
-				timedOut := tw.timedOut
-				tw.mu.Unlock()
-				if timedOut {
-					return err // 503 already sent below in a prior tick — shouldn't happen, but be safe
+				// Handler fully returned — safe to replay its buffered output.
+				// Copy headers unconditionally: a handler may set headers
+				// without ever writing a status or body.
+				dst := c.Response.Header()
+				for k, vv := range tw.header {
+					dst[k] = vv
 				}
-				c.Response.Wrap(real)
 				if tw.wroteHeader {
-					dst := real.Header()
-					for k, vv := range tw.header {
-						dst[k] = vv
-					}
 					c.Response.WriteHeader(tw.status)
 					if tw.buf.Len() > 0 {
 						_, _ = c.Response.Write(tw.buf.Bytes())
@@ -62,15 +76,21 @@ func Timeout(d time.Duration) onihttp.MiddlewareFunc {
 				return err
 
 			case <-ctx.Done():
-				// Timed out. Mark the buffer dead so the still-running handler's
-				// writes are dropped, then write 503 straight to the real writer
-				// (NOT via the shared c.Response, which the handler still holds).
+				// Timed out. The abandoned handler goroutine still holds tc,
+				// which shares this Context's Request and store — detach so the
+				// router's pool never recycles them into a later request while
+				// the goroutine can still touch them.
+				c.Detach()
+				// Mark the buffer dead so the still-running handler's writes
+				// are dropped, then answer 503 through c.Response
+				// (parent-owned) so outer middleware such as Logger observe
+				// the real status instead of the handler's buffered one.
 				tw.mu.Lock()
 				tw.timedOut = true
 				tw.mu.Unlock()
-				real.Header().Set("Content-Type", "application/json; charset=utf-8")
-				real.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = real.Write([]byte(`{"error":"request timeout"}`))
+				c.Response.Header().Set("Content-Type", "application/json; charset=utf-8")
+				c.Response.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = c.Response.Write([]byte(`{"error":"request timeout"}`))
 				return nil
 			}
 		}

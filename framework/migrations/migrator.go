@@ -225,14 +225,14 @@ func (m *Migrator) ensureTable(ctx context.Context) error {
 	var q string
 	switch m.driver {
 	case "postgres":
-		q = fmt.Sprintf(`CREATE TABLE IF NOT EXISTS "%s" (
+		q = fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 			id BIGSERIAL PRIMARY KEY,
 			migration VARCHAR(255) NOT NULL,
 			batch INTEGER NOT NULL,
 			ran_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-		)`, m.tableName)
+		)`, m.quotedTable())
 	default:
-		q = fmt.Sprintf("CREATE TABLE IF NOT EXISTS `%s` (id BIGINT AUTO_INCREMENT PRIMARY KEY, migration VARCHAR(255) NOT NULL, batch INT NOT NULL, ran_at DATETIME NOT NULL DEFAULT NOW()) ENGINE=InnoDB", m.tableName)
+		q = fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (id BIGINT AUTO_INCREMENT PRIMARY KEY, migration VARCHAR(255) NOT NULL, batch INT NOT NULL, ran_at DATETIME NOT NULL DEFAULT NOW()) ENGINE=InnoDB", m.quotedTable())
 	}
 	_, err := m.db.ExecContext(ctx, q)
 	return err
@@ -312,10 +312,6 @@ type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-func (m *Migrator) recordRan(ctx context.Context, name string, batch int) error {
-	return m.recordRanExec(ctx, m.db, name, batch)
-}
-
 func (m *Migrator) recordRanExec(ctx context.Context, ex execer, name string, batch int) error {
 	q := fmt.Sprintf("INSERT INTO %s (migration, batch, ran_at) VALUES (?, ?, ?)", m.quotedTable())
 	if m.driver == "postgres" {
@@ -335,46 +331,52 @@ func (m *Migrator) deleteRan(ctx context.Context, name string) error {
 }
 
 func (m *Migrator) dropAll(ctx context.Context) error {
-	var q string
 	if m.driver == "postgres" {
-		q = "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
-	} else {
-		// For MySQL: get all tables and drop them
-		rows, err := m.db.QueryContext(ctx, "SHOW TABLES")
-		if err != nil {
+		// Two separate Execs: pgx v5's extended protocol rejects
+		// multi-statement commands, so "DROP ...; CREATE ...;" in one
+		// Exec fails at runtime.
+		if _, err := m.db.ExecContext(ctx, "DROP SCHEMA public CASCADE"); err != nil {
 			return err
 		}
-		var tables []string
-		for rows.Next() {
-			var t string
-			_ = rows.Scan(&t)
-			tables = append(tables, t)
-		}
-		rows.Close()
-		if len(tables) == 0 {
-			return nil
-		}
-		_, err = m.db.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=0")
-		if err != nil {
-			return err
-		}
-		for _, t := range tables {
-			if _, err := m.db.ExecContext(ctx, "DROP TABLE IF EXISTS `"+t+"`"); err != nil {
-				return err
-			}
-		}
-		_, err = m.db.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=1")
+		_, err := m.db.ExecContext(ctx, "CREATE SCHEMA public")
 		return err
 	}
-	_, err := m.db.ExecContext(ctx, q)
+	// For MySQL: get all tables and drop them
+	rows, err := m.db.QueryContext(ctx, "SHOW TABLES")
+	if err != nil {
+		return err
+	}
+	var tables []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			rows.Close()
+			return err
+		}
+		tables = append(tables, t)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(tables) == 0 {
+		return nil
+	}
+	if _, err := m.db.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=0"); err != nil {
+		return err
+	}
+	for _, t := range tables {
+		if _, err := m.db.ExecContext(ctx, "DROP TABLE IF EXISTS "+quoteIdent(m.driver, t)); err != nil {
+			return err
+		}
+	}
+	_, err = m.db.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=1")
 	return err
 }
 
 func (m *Migrator) quotedTable() string {
-	if m.driver == "postgres" {
-		return `"` + m.tableName + `"`
-	}
-	return "`" + m.tableName + "`"
+	return quoteIdent(m.driver, m.tableName)
 }
 
 func (m *Migrator) sortMigrations() {

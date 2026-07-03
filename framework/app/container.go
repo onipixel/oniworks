@@ -4,6 +4,9 @@ package app
 import (
 	"fmt"
 	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -18,6 +21,12 @@ type Container struct {
 	instances  map[string]any
 	aliases    map[string]string
 	tags       map[string][]string
+
+	// resolving tracks per-goroutine in-progress resolutions so a circular
+	// dependency (a factory that directly or indirectly Makes itself) is
+	// reported as a clear error instead of a stack overflow.
+	resolvingMu sync.Mutex
+	resolving   map[uint64][]string
 }
 
 // NewContainer creates a new empty Container.
@@ -28,23 +37,29 @@ func NewContainer() *Container {
 		instances:  make(map[string]any),
 		aliases:    make(map[string]string),
 		tags:       make(map[string][]string),
+		resolving:  make(map[uint64][]string),
 	}
 }
 
 // Bind registers a transient binding. A new instance is created each time Make is called.
+// Re-binding an abstract evicts any previously cached singleton instance.
 func (c *Container) Bind(abstract string, factory BindingFunc) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bindings[abstract] = factory
 	c.singletons[abstract] = false
+	delete(c.instances, abstract) // evict stale resolved instance
 }
 
 // Singleton registers a singleton binding. The same instance is returned on every Make call.
+// Re-binding an abstract evicts any previously cached singleton instance so the
+// new factory takes effect.
 func (c *Container) Singleton(abstract string, factory BindingFunc) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bindings[abstract] = factory
 	c.singletons[abstract] = true
+	delete(c.instances, abstract) // evict stale resolved instance
 }
 
 // Instance registers an already-constructed value as a shared instance.
@@ -111,7 +126,32 @@ func (c *Container) Make(abstract string) (any, error) {
 		return nil, fmt.Errorf("container: no binding registered for %q", abstract)
 	}
 
+	// Circular-dependency guard: if this goroutine is already resolving this
+	// abstract, the factory graph has a cycle.
+	gid := goroutineID()
+	c.resolvingMu.Lock()
+	stack := c.resolving[gid]
+	for _, in := range stack {
+		if in == abstract {
+			chain := strings.Join(append(stack, abstract), " -> ")
+			c.resolvingMu.Unlock()
+			return nil, fmt.Errorf("container: circular dependency detected: %s", chain)
+		}
+	}
+	c.resolving[gid] = append(stack, abstract)
+	c.resolvingMu.Unlock()
+
 	instance, err := factory(c)
+
+	c.resolvingMu.Lock()
+	stack = c.resolving[gid]
+	if len(stack) <= 1 {
+		delete(c.resolving, gid)
+	} else {
+		c.resolving[gid] = stack[:len(stack)-1]
+	}
+	c.resolvingMu.Unlock()
+
 	if err != nil {
 		return nil, fmt.Errorf("container: error building %q: %w", abstract, err)
 	}
@@ -167,6 +207,20 @@ func (c *Container) Bound(abstract string) bool {
 	}
 	_, ok := c.bindings[abstract]
 	return ok
+}
+
+// goroutineID extracts the current goroutine's ID from the runtime stack
+// header ("goroutine 123 [running]:"). Used only for cycle detection.
+func goroutineID() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	s := strings.TrimPrefix(string(buf[:n]), "goroutine ")
+	if i := strings.IndexByte(s, ' '); i > 0 {
+		if id, err := strconv.ParseUint(s[:i], 10, 64); err == nil {
+			return id
+		}
+	}
+	return 0
 }
 
 // Flush removes all bindings and instances — useful in tests.

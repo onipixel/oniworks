@@ -2,6 +2,8 @@ package mail
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -55,14 +57,85 @@ func TestSendRequiresRecipient(t *testing.T) {
 	}
 }
 
-// TestViewWithoutTemplatesFallsBack verifies View degrades gracefully when no
-// templates are loaded (no panic, fallback body).
-func TestViewWithoutTemplatesFallsBack(t *testing.T) {
+// TestViewWithoutTemplatesAbortsSend is the diagnostics-leak regression: when
+// the template engine is not loaded, Send must fail instead of mailing an
+// internal error message to the recipient.
+func TestViewWithoutTemplatesAbortsSend(t *testing.T) {
 	m, cap := newTestMailer()
-	_ = m.NewMessage(context.Background()).
+	err := m.NewMessage(context.Background()).
 		To("a@b.com").Subject("s").View("welcome.html", map[string]any{"Name": "Al"}).Send()
-	if !strings.Contains(cap.last.html, "welcome.html") {
-		t.Errorf("expected fallback referencing the template, got %q", cap.last.html)
+	if err == nil {
+		t.Fatal("expected error when template engine is not loaded")
+	}
+	if !strings.Contains(err.Error(), "welcome.html") {
+		t.Errorf("error should name the template, got %v", err)
+	}
+	if cap.last != nil {
+		t.Fatalf("message must NOT be sent on template failure, but transport got: %+v", cap.last)
+	}
+}
+
+// TestViewTemplateErrorAbortsSend verifies a template execution error is
+// returned from Send and the mail is not delivered with a diagnostic body.
+func TestViewTemplateErrorAbortsSend(t *testing.T) {
+	m, cap := newTestMailer()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bad.html"), []byte(`{{template "missing"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.LoadTemplates(dir); err != nil {
+		t.Fatalf("LoadTemplates: %v", err)
+	}
+	err := m.NewMessage(context.Background()).
+		To("a@b.com").Subject("s").View("bad.html", nil).Send()
+	if err == nil {
+		t.Fatal("expected error from failing template")
+	}
+	if cap.last != nil {
+		t.Fatalf("message must NOT be sent on template failure, but transport got: %+v", cap.last)
+	}
+}
+
+// TestAttachMissingFileAbortsSend is the silent-drop regression: attaching a
+// nonexistent file must fail the Send, not send the mail without it.
+func TestAttachMissingFileAbortsSend(t *testing.T) {
+	m, cap := newTestMailer()
+	err := m.NewMessage(context.Background()).
+		To("a@b.com").Subject("s").Text("hi").Attach("no/such/file.pdf").Send()
+	if err == nil {
+		t.Fatal("expected error for missing attachment")
+	}
+	if cap.last != nil {
+		t.Fatal("message must NOT be sent when an attachment is missing")
+	}
+}
+
+// TestHeaderCRLFRejected is the header-injection regression.
+func TestHeaderCRLFRejected(t *testing.T) {
+	m, cap := newTestMailer()
+	err := m.NewMessage(context.Background()).
+		To("a@b.com").Subject("s").Text("hi").
+		Header("X-Custom", "evil\r\nBcc: attacker@evil.test").Send()
+	if err == nil {
+		t.Fatal("expected error for CRLF in header value")
+	}
+	if cap.last != nil {
+		t.Fatal("message with injected header must not be sent")
+	}
+}
+
+// TestSendHonorsContextCancellation verifies a cancelled message context stops
+// the send before the transport is invoked.
+func TestSendHonorsContextCancellation(t *testing.T) {
+	m, cap := newTestMailer()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := m.NewMessage(ctx).To("a@b.com").Subject("s").Text("hi").Send()
+	if err == nil {
+		t.Fatal("expected error for cancelled context")
+	}
+	if cap.last != nil {
+		t.Fatal("message must not be sent after context cancellation")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/gob"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -133,6 +134,11 @@ func New(opts Options) *Store {
 // ─────────────────────────── KV operations ────────────────────────
 
 // Set stores key with value and an optional TTL (0 = no expiry).
+//
+// If Options.MaxKeys is set, a Set that would create a NEW key while the store
+// is at capacity is rejected (updates to existing keys always succeed). The
+// rejection is logged; callers that need a guaranteed write should provision a
+// larger cap. A zero MaxKeys means unlimited.
 func (s *Store) Set(key string, value any, ttl time.Duration) {
 	cv := s.clock.Tick()
 	e := &entry{Value: value, Clock: cv}
@@ -140,6 +146,13 @@ func (s *Store) Set(key string, value any, ttl time.Duration) {
 		e.ExpiresAt = time.Now().Add(ttl)
 	}
 	s.mu.Lock()
+	if s.opts.MaxKeys > 0 {
+		if _, exists := s.data[key]; !exists && len(s.data) >= s.opts.MaxKeys {
+			s.mu.Unlock()
+			slog.Warn("memory: MaxKeys reached, rejecting new key", "key", key, "max_keys", s.opts.MaxKeys)
+			return
+		}
+	}
 	s.data[key] = e
 	s.mu.Unlock()
 
@@ -370,6 +383,10 @@ func (s *Store) Shutdown() error {
 	if s.redis != nil {
 		s.redis.stop()
 	}
+	// Stop all pub/sub subscriber delivery goroutines so they don't leak.
+	if s.pubsub != nil {
+		s.pubsub.closeAll()
+	}
 	if s.opts.Persist {
 		return s.saveSnapshot()
 	}
@@ -405,6 +422,9 @@ func (s *Store) evict() {
 func (s *Store) watchShutdown() {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
+	// Always release the signal registration so we don't leak an OS signal
+	// handler when the store shuts down via ctx cancellation.
+	defer signal.Stop(ch)
 	select {
 	case <-ch:
 		_ = s.Shutdown()
@@ -413,17 +433,24 @@ func (s *Store) watchShutdown() {
 }
 
 // applyRemoteSet applies a write received from a peer node (gossip or Redis).
-func (s *Store) applyRemoteSet(key string, value any, expiresAt time.Time, clock ClockValue) {
+// It reports whether the write actually won the last-write-wins comparison and
+// was applied, so callers only fire the key notification on a real change.
+func (s *Store) applyRemoteSet(key string, value any, expiresAt time.Time, clock ClockValue) bool {
 	s.clock.Merge(clock)
 	s.mu.Lock()
 	existing, ok := s.data[key]
-	// Last-write-wins: only apply if received clock is newer
-	if !ok || !existing.Clock.After(clock) {
+	// Last-write-wins: only apply if received clock is newer.
+	applied := !ok || !existing.Clock.After(clock)
+	if applied {
 		s.data[key] = &entry{Value: value, ExpiresAt: expiresAt, Clock: clock}
 	}
 	s.mu.Unlock()
-	// Notify local subscribers
-	s.pubsub.publish("key:"+key, value)
+	// Notify local subscribers only when the write actually took effect —
+	// otherwise a stale remote set would spuriously wake watchers.
+	if applied {
+		s.pubsub.publish("key:"+key, value)
+	}
+	return applied
 }
 
 // applyRemoteDelete applies a delete received from a peer.

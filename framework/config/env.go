@@ -63,21 +63,33 @@ func parseLine(line string) (key, value string, err error) {
 	key = strings.TrimSpace(line[:idx])
 	value = strings.TrimSpace(line[idx+1:])
 
-	// Strip surrounding quotes and unescape
+	// Determine whether the value is quoted (BEFORE stripping anything). A '#'
+	// only starts an inline comment for UNQUOTED values; inside quotes it is
+	// literal (so DB_PASSWORD="abc#def" keeps the "#def").
+	quote := byte(0)
 	if len(value) >= 2 {
 		if (value[0] == '"' && value[len(value)-1] == '"') ||
 			(value[0] == '\'' && value[len(value)-1] == '\'') {
-			value = value[1 : len(value)-1]
-			value = strings.ReplaceAll(value, `\n`, "\n")
-			value = strings.ReplaceAll(value, `\t`, "\t")
+			quote = value[0]
 		}
 	}
 
-	// Strip inline comments (only outside quotes)
-	if !strings.HasPrefix(value, `"`) && !strings.HasPrefix(value, `'`) {
-		if idx := strings.IndexByte(value, '#'); idx > 0 {
-			value = strings.TrimSpace(value[:idx])
+	if quote == 0 {
+		// Unquoted: strip an inline comment first, then trim.
+		if ci := strings.IndexByte(value, '#'); ci >= 0 {
+			value = strings.TrimSpace(value[:ci])
 		}
+		return key, value, nil
+	}
+
+	// Quoted: strip the surrounding quotes.
+	value = value[1 : len(value)-1]
+
+	// Escape processing applies ONLY to double-quoted values. Single-quoted
+	// values are literal (a backslash-n stays two characters).
+	if quote == '"' {
+		value = strings.ReplaceAll(value, `\n`, "\n")
+		value = strings.ReplaceAll(value, `\t`, "\t")
 	}
 
 	return key, value, nil

@@ -113,8 +113,25 @@ func (ps *PubSub) subscribe(topic string, handler func(topic string, payload any
 	}
 }
 
+// closeAll closes every subscriber and clears the registry. Called on Store
+// shutdown so subscriber delivery goroutines do not leak. Safe against
+// concurrent cancel functions (subscriber.close is idempotent).
+func (ps *PubSub) closeAll() {
+	ps.mu.Lock()
+	subs := make([]*subscriber, 0, len(ps.subscribers))
+	for _, s := range ps.subscribers {
+		subs = append(subs, s)
+	}
+	ps.subscribers = make(map[uint64]*subscriber)
+	ps.mu.Unlock()
+	for _, s := range subs {
+		s.close()
+	}
+}
+
 // topicMatches reports whether pattern matches topic.
-// Patterns: "*" = match anything, "user.*" = match one wildcard segment.
+// Patterns: "*" = match any single segment, "user.*" = one wildcard segment,
+// trailing "**" = match this prefix plus zero or more remaining segments.
 // Segments are delimited by ".".
 func topicMatches(pattern, topic string) bool {
 	if pattern == "*" || pattern == topic {
@@ -124,11 +141,15 @@ func topicMatches(pattern, topic string) bool {
 	pSegs := strings.Split(pattern, ".")
 	tSegs := strings.Split(topic, ".")
 
+	// A trailing "**" matches the fixed prefix plus zero or more trailing
+	// segments — regardless of how many segments follow (including exactly one,
+	// which the old equal-length path mishandled by treating "**" as a literal).
+	if len(pSegs) > 0 && pSegs[len(pSegs)-1] == "**" {
+		prefix := pSegs[:len(pSegs)-1]
+		return len(tSegs) >= len(prefix) && segmentsMatch(prefix, tSegs[:len(prefix)])
+	}
+
 	if len(pSegs) != len(tSegs) {
-		// If pattern ends with "**", match any remaining segments
-		if len(pSegs) > 0 && pSegs[len(pSegs)-1] == "**" {
-			return len(tSegs) >= len(pSegs)-1 && segmentsMatch(pSegs[:len(pSegs)-1], tSegs[:len(pSegs)-1])
-		}
 		return false
 	}
 

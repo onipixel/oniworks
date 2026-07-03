@@ -31,8 +31,10 @@ func (j *FailingJob) Handle(ctx context.Context) error {
 }
 
 func init() {
-	queue.Register("queue_test.EchoJob", func() queue.Job { return &EchoJob{} })
-	queue.Register("queue_test.FailingJob", func() queue.Job { return &FailingJob{} })
+	// Register with the canonical (bare) class name so it matches what Dispatch
+	// stamps via CanonicalName.
+	queue.Register("EchoJob", func() queue.Job { return &EchoJob{} })
+	queue.Register("FailingJob", func() queue.Job { return &FailingJob{} })
 }
 
 // ─── Tests ────────────────────────────────────────────────────────

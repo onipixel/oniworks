@@ -5,6 +5,7 @@
 package errors
 
 import (
+	stderrors "errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -38,23 +39,11 @@ func HandlerForEnv(env string) func(*onihttp.Context, error) {
 // never enable it in production. Consider HandlerForEnv to wire this safely.
 func Handler(debugMode bool) func(*onihttp.Context, error) {
 	return func(c *onihttp.Context, err error) {
-		// Walk the chain looking for an HTTPError.
+		// Walk the chain looking for an HTTPError. errors.As also descends
+		// into Go 1.20 multi-errors (Unwrap() []error, e.g. errors.Join),
+		// which a manual single-Unwrap loop would miss.
 		var httpErr *onihttp.HTTPError
-		e := err
-		for e != nil {
-			if he, ok := e.(*onihttp.HTTPError); ok {
-				httpErr = he
-				break
-			}
-			type unwrapper interface{ Unwrap() error }
-			if u, ok := e.(unwrapper); ok {
-				e = u.Unwrap()
-			} else {
-				break
-			}
-		}
-
-		if httpErr != nil {
+		if stderrors.As(err, &httpErr) {
 			// Known HTTP errors → always clean JSON (no stack trace needed).
 			_ = c.JSON(httpErr.Code, onihttp.Map{"error": httpErr.Message})
 			return
@@ -67,21 +56,70 @@ func Handler(debugMode bool) func(*onihttp.Context, error) {
 		}
 
 		// ── Dev mode: rich error output ─────────────────────────────────────
-		stack := string(debug.Stack())
+		stack, fromOrigin := originStack(err)
 		frames := parseStack(stack)
 
 		accept := c.Request.Header.Get("Accept")
 		if strings.Contains(accept, "text/html") {
-			renderHTML(c, err, frames)
+			renderHTML(c, err, frames, fromOrigin)
 		} else {
-			renderJSON(c, err, frames)
+			renderJSON(c, err, frames, fromOrigin)
 		}
 	}
 }
 
+// ─────────────────────────── Origin stacks ───────────────────────────────────
+
+// StackTracer is implemented by errors that carry the stack captured where the
+// error originated (see WithStack). The debug error page prefers that stack
+// over the stack of the goroutine that happens to be *handling* the error,
+// which usually just shows router internals.
+type StackTracer interface {
+	StackTrace() []byte
+}
+
+type withStack struct {
+	err   error
+	stack []byte
+}
+
+// WithStack wraps err with the stack trace captured at the call site, so the
+// debug error page can show where the error actually originated:
+//
+//	if err := doThing(); err != nil {
+//	    return errors.WithStack(err)
+//	}
+//
+// Returns nil when err is nil. The wrapper supports Unwrap, so errors.Is/As
+// keep working on the underlying error.
+func WithStack(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &withStack{err: err, stack: debug.Stack()}
+}
+
+func (w *withStack) Error() string      { return w.err.Error() }
+func (w *withStack) Unwrap() error      { return w.err }
+func (w *withStack) StackTrace() []byte { return w.stack }
+
+// originStack returns the most truthful stack available for err: the origin
+// stack if any error in the chain implements StackTracer, otherwise the
+// current (error-handling time) stack. The bool reports whether the stack is
+// the error's origin.
+func originStack(err error) (string, bool) {
+	var st StackTracer
+	if stderrors.As(err, &st) {
+		if s := st.StackTrace(); len(s) > 0 {
+			return string(s), true
+		}
+	}
+	return string(debug.Stack()), false
+}
+
 // ─────────────────────────── JSON dev response ───────────────────────────────
 
-func renderJSON(c *onihttp.Context, err error, frames []stackFrame) {
+func renderJSON(c *onihttp.Context, err error, frames []stackFrame, fromOrigin bool) {
 	type jsonFrame struct {
 		Func string `json:"func"`
 		File string `json:"file"`
@@ -93,16 +131,26 @@ func renderJSON(c *onihttp.Context, err error, frames []stackFrame) {
 		jFrames[i] = jsonFrame{Func: f.Func, File: f.File, Line: f.Line, App: f.IsApp}
 	}
 	_ = c.JSON(http.StatusInternalServerError, onihttp.Map{
-		"error":   err.Error(),
-		"type":    fmt.Sprintf("%T", err),
-		"stack":   jFrames,
-		"request": onihttp.Map{"method": c.Method(), "path": c.Path()},
+		"error":        err.Error(),
+		"type":         fmt.Sprintf("%T", err),
+		"stack":        jFrames,
+		"stack_origin": stackOriginLabel(fromOrigin),
+		"request":      onihttp.Map{"method": c.Method(), "path": c.Path()},
 	})
+}
+
+// stackOriginLabel names where the rendered stack was captured, so the debug
+// output never pretends a handler-time stack is the error's origin.
+func stackOriginLabel(fromOrigin bool) string {
+	if fromOrigin {
+		return "error origin"
+	}
+	return "handler stack (error origin not captured — wrap with errors.WithStack)"
 }
 
 // ─────────────────────────── HTML dev page ───────────────────────────────────
 
-func renderHTML(c *onihttp.Context, err error, frames []stackFrame) {
+func renderHTML(c *onihttp.Context, err error, frames []stackFrame, fromOrigin bool) {
 	errType := fmt.Sprintf("%T", err)
 	msg := html.EscapeString(err.Error())
 
@@ -127,6 +175,7 @@ func renderHTML(c *onihttp.Context, err error, frames []stackFrame) {
 		"{{TYPE}}", html.EscapeString(errType),
 		"{{MSG}}", msg,
 		"{{FRAMES}}", frameBuf.String(),
+		"{{STACKLABEL}}", html.EscapeString("Stack Trace — "+stackOriginLabel(fromOrigin)),
 	).Replace(errorPageTemplate)
 
 	c.Response.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -152,7 +201,7 @@ func parseStack(raw string) []stackFrame {
 		fileLine := strings.TrimSpace(lines[i+1])
 
 		// Stack lines come in pairs: function name, then "\t<file>:<line> +0x…"
-		if !strings.HasPrefix(fileLine, "/") && !strings.Contains(fileLine, ":\\") {
+		if !isFileLine(lines[i+1], fileLine) {
 			continue
 		}
 
@@ -181,6 +230,27 @@ func parseStack(raw string) []stackFrame {
 		i++ // skip the file line we just consumed
 	}
 	return frames
+}
+
+// isFileLine reports whether a stack line is the "\t<file>:<line> +0x…" half
+// of a frame pair. Go emits forward slashes on every platform — a Windows
+// trace looks like "C:/Users/dev/app/main.go:42" — so a check for "/" prefix
+// or ":\\" alone drops every frame on Windows. Accept rooted unix paths,
+// drive-letter paths with either slash style, and (as a fallback) the tab
+// prefix Go always uses for the file half of a frame pair.
+func isFileLine(raw, trimmed string) bool {
+	if strings.HasPrefix(trimmed, "/") {
+		return true
+	}
+	if len(trimmed) >= 3 && isDriveLetter(trimmed[0]) && trimmed[1] == ':' &&
+		(trimmed[2] == '/' || trimmed[2] == '\\') {
+		return true
+	}
+	return strings.HasPrefix(raw, "\t") && strings.Contains(trimmed, ".go:")
+}
+
+func isDriveLetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 func isInternalFrame(fn, file string) bool {
@@ -238,7 +308,7 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#0d1117;color:#c9d1d
 </div>
 <div class="body">
   <div class="card">
-    <div class="card-head">Stack Trace</div>
+    <div class="card-head">{{STACKLABEL}}</div>
     {{FRAMES}}
     <div class="legend">
       <span><span class="dot app"></span>Application frame</span>

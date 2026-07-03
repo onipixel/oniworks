@@ -4,7 +4,7 @@ import (
 	onimig "github.com/onipixel/oniworks/framework/migrations"
 )
 
-// Migration{{.Timestamp}} creates the {{.NameSnake}}s table.
+// Migration{{.Timestamp}} creates the {{.Table}} table.
 type Migration{{.Timestamp}} struct{}
 
 func init() {
@@ -12,7 +12,7 @@ func init() {
 }
 
 func (m *Migration{{.Timestamp}}) Up(s *onimig.Schema) {
-	s.Create("{{.NameSnake}}s", func(t *onimig.Table) {
+	s.Create("{{.Table}}", func(t *onimig.Table) {
 		t.ID()                            // id BIGSERIAL PRIMARY KEY
 		// t.String("name", 255)          // VARCHAR(255) NOT NULL
 		// t.Text("body")                 // TEXT NOT NULL
@@ -26,5 +26,5 @@ func (m *Migration{{.Timestamp}}) Up(s *onimig.Schema) {
 }
 
 func (m *Migration{{.Timestamp}}) Down(s *onimig.Schema) {
-	s.DropIfExists("{{.NameSnake}}s")
+	s.DropIfExists("{{.Table}}")
 }

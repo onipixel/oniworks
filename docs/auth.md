@@ -141,7 +141,7 @@ if guard.Check(ctx, sess) { ... }
 user, err := guard.UserFromSession(ctx, sess)
 
 // Logout
-guard.Logout(sess)
+_ = guard.Logout(ctx, sess)
 ```
 
 ## Built-in Auth Middleware

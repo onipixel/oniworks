@@ -11,11 +11,13 @@ import (
 
 	"encoding/base64"
 	"fmt"
-	"golang.org/x/crypto/scrypt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
+
+	"golang.org/x/crypto/scrypt"
 )
 
 // Manager holds and provides access to application secrets.
@@ -27,7 +29,9 @@ type Manager struct {
 }
 
 // New creates a Manager. appKey is the raw application secret (e.g. APP_KEY env var).
-// If appKey is empty, a random key is used (useful for testing).
+// If appKey is empty, a random EPHEMERAL key is generated (useful for testing):
+// anything encrypted with it is unrecoverable after the process exits, so a
+// loud warning is logged.
 func New(appKey string) (*Manager, error) {
 	var key []byte
 	if appKey == "" {
@@ -35,6 +39,9 @@ func New(appKey string) (*Manager, error) {
 		if _, err := rand.Read(key); err != nil {
 			return nil, err
 		}
+		slog.Warn("secrets: APP_KEY is empty — generated a random EPHEMERAL encryption key. " +
+			"Anything encrypted with it CANNOT be decrypted after this process restarts. " +
+			"Set APP_KEY (see secrets.GenerateKey) before encrypting real data.")
 	} else {
 		// Honor base64:/hex/passphrase forms via ParseKey (previously this path
 		// SHA-256'd the whole string, ignoring the base64: prefix).
@@ -148,8 +155,8 @@ func Decrypt(key []byte, encoded string) ([]byte, error) {
 	return plain, nil
 }
 
-// GenerateKey generates a new cryptographically random 32-byte key
-// and returns it as a hex string suitable for APP_KEY.
+// GenerateKey generates a new cryptographically random 32-byte key and
+// returns it in the "base64:<std-base64>" form suitable for APP_KEY.
 func GenerateKey() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -159,7 +166,10 @@ func GenerateKey() (string, error) {
 	return "base64:" + base64.StdEncoding.EncodeToString(b), nil
 }
 
-// ParseKey decodes a key produced by GenerateKey or a raw hex string.
+// ParseKey decodes an APP_KEY value into a 32-byte key. A "base64:"-prefixed
+// value (as produced by GenerateKey) is base64-decoded and must be exactly
+// 32 bytes; any other value is treated as a passphrase and stretched to
+// 32 bytes with scrypt.
 func ParseKey(s string) ([]byte, error) {
 	s = strings.TrimSpace(s)
 	if strings.HasPrefix(s, "base64:") {

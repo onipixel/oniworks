@@ -19,6 +19,14 @@ func newResponse(w http.ResponseWriter) *Response {
 	return &Response{ResponseWriter: w, status: http.StatusOK}
 }
 
+// reset rebinds a pooled Response to a fresh writer, clearing status/size/committed.
+func (r *Response) reset(w http.ResponseWriter) {
+	r.ResponseWriter = w
+	r.status = http.StatusOK
+	r.size = 0
+	r.committed = false
+}
+
 // WriteHeader captures the status code and delegates to the underlying writer.
 // Calling this more than once is a no-op (the header is sent only once).
 func (r *Response) WriteHeader(code int) {

@@ -236,6 +236,60 @@ func scanRowToStruct(rows *sql.Rows, cols []string, dest any) error {
 	return rows.Scan(ptrs...)
 }
 
+// rowBinder resolves a column list against a struct type once per result set
+// and produces per-row scan targets, reusing the ptrs slice and the scanner
+// structs across rows instead of reallocating them for every row.
+type rowBinder struct {
+	idxs  [][]int // column position → field index path (nil = discard)
+	ptrs  []any
+	vals  []*nullableScanner
+	pvals []*nullablePtrScanner
+}
+
+func newRowBinder(cols []string, elemType reflect.Type, info *structInfo) *rowBinder {
+	rb := &rowBinder{
+		idxs:  make([][]int, len(cols)),
+		ptrs:  make([]any, len(cols)),
+		vals:  make([]*nullableScanner, len(cols)),
+		pvals: make([]*nullablePtrScanner, len(cols)),
+	}
+	probe := reflect.New(elemType).Elem()
+	var discard any
+	for i, col := range cols {
+		idx, ok := info.fields[col]
+		if !ok {
+			rb.ptrs[i] = &discard
+			continue
+		}
+		rb.idxs[i] = idx
+		if probe.FieldByIndex(idx).Kind() == reflect.Ptr {
+			rb.pvals[i] = &nullablePtrScanner{}
+			rb.ptrs[i] = rb.pvals[i]
+		} else {
+			rb.vals[i] = &nullableScanner{}
+			rb.ptrs[i] = rb.vals[i]
+		}
+	}
+	return rb
+}
+
+// bind points the scan targets at the fields of elem for the next row and
+// returns the reusable ptrs slice for rows.Scan.
+func (rb *rowBinder) bind(elem reflect.Value) []any {
+	for i, idx := range rb.idxs {
+		if idx == nil {
+			continue
+		}
+		f := elem.FieldByIndex(idx)
+		if rb.pvals[i] != nil {
+			rb.pvals[i].field = f
+		} else {
+			rb.vals[i].field = f
+		}
+	}
+	return rb.ptrs
+}
+
 // nullableScanner accepts a SQL value (including NULL) and sets a value-type field.
 // NULL leaves the field at its zero value.
 type nullableScanner struct {
@@ -465,11 +519,20 @@ func scanRows(rows *sql.Rows, dest any) error {
 		elemType = elemType.Elem()
 	}
 	isMap := elemType == reflect.TypeOf(map[string]any{})
+	isStruct := !isMap && elemType.Kind() == reflect.Struct
+
+	// For struct destinations, resolve column→field paths and allocate the
+	// scan targets once for the whole result set rather than once per row.
+	var binder *rowBinder
+	if isStruct {
+		binder = newRowBinder(cols, elemType, getStructInfo(reflect.New(elemType).Interface()))
+	}
 
 	for rows.Next() {
 		elem := reflect.New(elemType)
 		var scanErr error
-		if isMap {
+		switch {
+		case isMap:
 			m := make(map[string]any)
 			scanErr = scanRowToMap(rows, cols, &m)
 			if isPtr {
@@ -481,8 +544,11 @@ func scanRows(rows *sql.Rows, dest any) error {
 				return scanErr
 			}
 			continue
+		case isStruct:
+			scanErr = rows.Scan(binder.bind(elem.Elem())...)
+		default:
+			scanErr = rows.Scan(elem.Interface())
 		}
-		scanErr = scanRowToStruct(rows, cols, elem.Interface())
 		if scanErr != nil {
 			return scanErr
 		}

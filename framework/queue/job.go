@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"sync"
 	"time"
 )
 
@@ -32,19 +34,65 @@ type Payload struct {
 }
 
 // registry maps class names to factory functions for deserializing jobs.
-var registry = map[string]func() Job{}
+// registryMu guards it: Register may be called from init() while workers
+// concurrently look up factories in Unmarshal.
+var (
+	registryMu sync.RWMutex
+	registry   = map[string]func() Job{}
+)
+
+// ClassNamer is an optional interface a Job may implement to override the
+// class name stamped on its payloads at dispatch time. Register the job under
+// the same custom name.
+type ClassNamer interface {
+	// Class returns the class name to use for this job type.
+	Class() string
+}
+
+// CanonicalName returns the canonical class name for a job value. If the job
+// implements ClassNamer, that override wins. Otherwise it is the bare struct
+// type name with any pointer and package qualifier stripped
+// (e.g. *main.WelcomeEmailJob → "WelcomeEmailJob"). Dispatch stamps this name
+// on the payload, so Register must be called with the same name.
+//
+//	queue.Register(queue.CanonicalName(&WelcomeEmailJob{}), func() queue.Job { return &WelcomeEmailJob{} })
+func CanonicalName(job Job) string {
+	if c, ok := job.(ClassNamer); ok {
+		return c.Class()
+	}
+	t := reflect.TypeOf(job)
+	for t != nil && t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	if t == nil {
+		return ""
+	}
+	if name := t.Name(); name != "" {
+		return name
+	}
+	// Anonymous/unnamed types: fall back to the full type string.
+	return t.String()
+}
 
 // Register maps a class name to a factory for that job type.
-// Call this once per job type, typically in an init() function.
+// Call this once per job type, typically in an init() function. The class name
+// must match what Dispatch stamps — the bare struct name, e.g. "WelcomeEmailJob"
+// (see CanonicalName), or the job's Class() value if it implements ClassNamer.
+// A raw package-qualified name will never match a dispatched job and every
+// such job will dead-letter on Unmarshal.
 //
-//	queue.Register("SendWelcomeEmail", func() queue.Job { return &SendWelcomeEmail{} })
+//	queue.Register("WelcomeEmailJob", func() queue.Job { return &WelcomeEmailJob{} })
 func Register(class string, factory func() Job) {
+	registryMu.Lock()
 	registry[class] = factory
+	registryMu.Unlock()
 }
 
 // Unmarshal reconstructs a Job from a Payload using the registry.
 func (p *Payload) Unmarshal() (Job, error) {
+	registryMu.RLock()
 	factory, ok := registry[p.Class]
+	registryMu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("queue: unknown job class %q", p.Class)
 	}

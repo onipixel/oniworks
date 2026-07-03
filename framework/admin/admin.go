@@ -4,10 +4,15 @@
 package admin
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -29,6 +34,11 @@ type Resource struct {
 	Searchable string
 	// PerPage controls pagination (default: 25).
 	PerPage int
+	// Writable lists the columns that may be set from form input on create and
+	// edit. Empty = all Columns except the primary key ("id"). The primary key
+	// is never written from form input regardless of this list — on edit the
+	// record is addressed by the URL id only.
+	Writable []string
 }
 
 // Authorizer decides whether a request may access the admin panel. It runs
@@ -41,7 +51,7 @@ type Panel struct {
 	resources []*Resource
 	prefix    string // URL prefix, e.g. "/admin"
 	title     string
-	tmpl      *template.Template
+	tmpl      map[string]*template.Template
 	authorize Authorizer
 }
 
@@ -63,6 +73,110 @@ func New(db *database.DB, opts ...Option) *Panel {
 	}
 	p.tmpl = buildTemplates()
 	return p
+}
+
+// ─────────────────────────── CSRF protection ──────────────────────
+//
+// Per-session double-submit token: a random 32-byte token is stored in an
+// HttpOnly, SameSite=Lax cookie set when the panel renders a page, and the
+// same token is embedded as a hidden input in every form. A state-changing
+// POST must present both, and they must match (constant-time compare). A
+// cross-origin attacker can neither read the cookie nor the served form, so
+// forged POSTs are rejected with 403.
+
+const (
+	csrfCookieName = "oni_admin_csrf"
+	csrfFieldName  = "_csrf"
+)
+
+// randomToken returns a 32-byte hex-encoded random token used as the
+// per-session CSRF secret.
+func randomToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand failure is catastrophic; without a token every POST is
+		// rejected (fail closed), which is the safe outcome here.
+		return ""
+	}
+	return hex.EncodeToString(b)
+}
+
+// validTokenFormat reports whether s looks like a token randomToken produced.
+func validTokenFormat(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+// csrfCookiePath scopes the CSRF cookie to the panel prefix.
+func (p *Panel) csrfCookiePath() string {
+	if p.prefix == "" {
+		return "/"
+	}
+	return p.prefix
+}
+
+// ensureCSRF returns the request's session CSRF token, generating a fresh one
+// and setting the cookie when the request doesn't carry a valid token yet.
+// Called on GET page renders so every served form embeds a matching token.
+func (p *Panel) ensureCSRF(w http.ResponseWriter, r *http.Request) string {
+	if c, err := r.Cookie(csrfCookieName); err == nil && validTokenFormat(c.Value) {
+		return c.Value
+	}
+	token := randomToken()
+	if token == "" {
+		return ""
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     csrfCookieName,
+		Value:    token,
+		Path:     p.csrfCookiePath(),
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   r.TLS != nil,
+	})
+	return token
+}
+
+// checkCSRF validates a state-changing POST. The submitted form token must
+// match the session cookie (constant-time), and — as defense in depth — any
+// browser-supplied Origin/Referer/Sec-Fetch-Site must not be cross-site.
+// Returns true when the request may proceed.
+func (p *Panel) checkCSRF(r *http.Request) bool {
+	c, err := r.Cookie(csrfCookieName)
+	if err != nil || !validTokenFormat(c.Value) {
+		return false
+	}
+	got := r.FormValue(csrfFieldName)
+	if subtle.ConstantTimeCompare([]byte(got), []byte(c.Value)) != 1 {
+		return false
+	}
+	// Defense in depth: if the browser sent an Origin/Referer, it must be
+	// same-host. Sec-Fetch-Site (when present) must not be cross-site.
+	if sfs := r.Header.Get("Sec-Fetch-Site"); sfs == "cross-site" {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if !sameHost(origin, r.Host) {
+			return false
+		}
+	} else if referer := r.Header.Get("Referer"); referer != "" {
+		if !sameHost(referer, r.Host) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameHost reports whether rawURL's host matches host.
+func sameHost(rawURL, host string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return u.Host == host
 }
 
 // Option configures the panel.
@@ -117,6 +231,13 @@ func (p *Panel) Register(r *Resource) {
 	if len(r.Columns) == 0 {
 		r.Columns = exportedFields(r.Model)
 	}
+	if len(r.Writable) == 0 {
+		for _, c := range r.Columns {
+			if c != "id" {
+				r.Writable = append(r.Writable, c)
+			}
+		}
+	}
 	p.resources = append(p.resources, r)
 }
 
@@ -169,22 +290,32 @@ func (p *Panel) handleList(w http.ResponseWriter, r *http.Request, res *Resource
 	}
 	search := r.URL.Query().Get("q")
 
-	qb := p.db.Table(res.Slug)
-	if search != "" && res.Searchable != "" && res.hasColumn(res.Searchable) {
-		// res.Searchable is validated against the resource's known columns
-		// (allow-list) and quoted; the user-supplied search term stays a bound
-		// parameter, so neither piece can inject SQL.
-		qb = qb.Where(p.db.QuoteIdentifier(res.Searchable)+" ILIKE ?", "%"+search+"%")
+	// applyFilter adds the search condition. res.Searchable is validated
+	// against the resource's known columns (allow-list) and quoted; the
+	// user-supplied search term stays a bound parameter, so neither piece can
+	// inject SQL. LOWER(col) LIKE LOWER(?) is used instead of ILIKE so the
+	// query is portable across Postgres and MySQL.
+	applyFilter := func(qb *database.Builder) *database.Builder {
+		if search != "" && res.Searchable != "" && res.hasColumn(res.Searchable) {
+			qb = qb.Where("LOWER("+p.db.QuoteIdentifier(res.Searchable)+") LIKE LOWER(?)", "%"+search+"%")
+		}
+		return qb
 	}
-	qb = qb.Limit(res.PerPage).Offset((page - 1) * res.PerPage)
+
+	// The total must honor the same search filter as the page query, or the
+	// pagination math is wrong whenever a search is active.
+	total, err := applyFilter(p.db.Table(res.Slug)).Count()
+	if err != nil {
+		slog.Error("oni admin: count query failed", "resource", res.Slug, "error", err)
+	}
+
+	qb := applyFilter(p.db.Table(res.Slug)).Limit(res.PerPage).Offset((page - 1) * res.PerPage)
 
 	var rows []map[string]any
 	if err := qb.Scan(&rows); err != nil {
-		http.Error(w, "db error: "+err.Error(), http.StatusInternalServerError)
+		p.serverError(w, r, "list query failed", res.Slug, err)
 		return
 	}
-
-	total, _ := p.db.Table(res.Slug).Count()
 
 	p.render(w, "list.html", map[string]any{
 		"Title":    p.title,
@@ -201,22 +332,27 @@ func (p *Panel) handleList(w http.ResponseWriter, r *http.Request, res *Resource
 func (p *Panel) handleNew(w http.ResponseWriter, req *http.Request, res *Resource) {
 	if req.Method == http.MethodPost {
 		_ = req.ParseForm()
-		row := make(map[string]any)
-		for _, col := range res.Columns {
-			row[col] = req.FormValue(col)
+		if !p.checkCSRF(req) {
+			http.Error(w, "Oni Admin: CSRF check failed", http.StatusForbidden)
+			return
 		}
-		if err := p.db.Table(res.Slug).Insert(row); err != nil {
-			http.Error(w, "insert failed: "+err.Error(), http.StatusInternalServerError)
+		row := formRow(res, req.FormValue)
+		if len(row) == 0 {
+			http.Error(w, "no writable columns", http.StatusBadRequest)
+			return
+		}
+		if err := p.db.Table(res.Slug).InsertMap(row); err != nil {
+			p.serverError(w, req, "insert failed", res.Slug, err)
 			return
 		}
 		http.Redirect(w, req, p.prefix+"/"+res.Slug, http.StatusFound)
 		return
 	}
 	p.render(w, "form.html", map[string]any{
-		"Title":    p.title,
-		"Resource": res,
-		"Row":      nil,
-		"Prefix":   p.prefix,
+		"Title":     p.title,
+		"Resource":  res,
+		"Row":       nil,
+		"CSRFToken": p.ensureCSRF(w, req),
 	})
 }
 
@@ -230,22 +366,30 @@ func (p *Panel) handleEdit(w http.ResponseWriter, req *http.Request, res *Resour
 	}
 
 	if req.Method == http.MethodPost {
+		_ = req.ParseForm()
+		if !p.checkCSRF(req) {
+			http.Error(w, "Oni Admin: CSRF check failed", http.StatusForbidden)
+			return
+		}
 		action := req.FormValue("_method")
 		if action == "DELETE" {
 			if err := p.db.Table(res.Slug).Where("id = ?", id).Delete(); err != nil {
-				http.Error(w, "delete failed: "+err.Error(), http.StatusInternalServerError)
+				p.serverError(w, req, "delete failed", res.Slug, err)
 				return
 			}
 			http.Redirect(w, req, p.prefix+"/"+res.Slug, http.StatusFound)
 			return
 		}
-		_ = req.ParseForm()
-		row := make(map[string]any)
-		for _, col := range res.Columns {
-			row[col] = req.FormValue(col)
+		// The record is addressed by the URL id only; formRow never includes
+		// the primary key, so form input cannot re-point the update at another
+		// row or overwrite the key (mass-assignment protection).
+		row := formRow(res, req.FormValue)
+		if len(row) == 0 {
+			http.Error(w, "no writable columns", http.StatusBadRequest)
+			return
 		}
 		if err := p.db.Table(res.Slug).Where("id = ?", id).Update(database.Map(row)); err != nil {
-			http.Error(w, "update failed: "+err.Error(), http.StatusInternalServerError)
+			p.serverError(w, req, "update failed", res.Slug, err)
 			return
 		}
 		http.Redirect(w, req, p.prefix+"/"+res.Slug, http.StatusFound)
@@ -258,12 +402,34 @@ func (p *Panel) handleEdit(w http.ResponseWriter, req *http.Request, res *Resour
 		return
 	}
 	p.render(w, "form.html", map[string]any{
-		"Title":    p.title,
-		"Resource": res,
-		"Row":      row,
-		"ID":       id,
-		"Prefix":   p.prefix,
+		"Title":     p.title,
+		"Resource":  res,
+		"Row":       row,
+		"ID":        id,
+		"CSRFToken": p.ensureCSRF(w, req),
 	})
+}
+
+// formRow builds the column→value map written on create/edit, restricted to
+// the resource's writable columns. The primary key is always excluded, even if
+// it was (mis)listed in Writable.
+func formRow(res *Resource, formValue func(string) string) map[string]any {
+	row := make(map[string]any, len(res.Writable))
+	for _, col := range res.Writable {
+		if col == "id" {
+			continue
+		}
+		row[col] = formValue(col)
+	}
+	return row
+}
+
+// serverError logs the real database error and responds with a generic message
+// so internal details (DSNs, table structure, driver errors) never reach the
+// browser.
+func (p *Panel) serverError(w http.ResponseWriter, r *http.Request, msg, resource string, err error) {
+	slog.Error("oni admin: "+msg, "resource", resource, "path", r.URL.Path, "error", err)
+	http.Error(w, msg, http.StatusInternalServerError)
 }
 
 // ─────────────────────────── JSON API (optional) ──────────────────
@@ -278,7 +444,8 @@ func (p *Panel) APIHandler() http.Handler {
 		mux.HandleFunc("/"+slug, p.guard(func(w http.ResponseWriter, req *http.Request) {
 			var rows []map[string]any
 			if err := p.db.Table(slug).Limit(r.PerPage).Scan(&rows); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				slog.Error("oni admin: api list failed", "resource", slug, "error", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal error"})
 				return
 			}
 			writeJSON(w, http.StatusOK, rows)
@@ -289,15 +456,31 @@ func (p *Panel) APIHandler() http.Handler {
 
 // ─────────────────────────── Templates ────────────────────────────
 
-func (p *Panel) render(w http.ResponseWriter, name string, data any) {
+func (p *Panel) render(w http.ResponseWriter, name string, data map[string]any) {
+	// Every template gets the configured prefix and the resource list so nav
+	// links respect WithPrefix instead of hardcoding "/admin".
+	if _, ok := data["Prefix"]; !ok {
+		data["Prefix"] = p.prefix
+	}
+	if _, ok := data["Resources"]; !ok {
+		data["Resources"] = p.resources
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := p.tmpl.ExecuteTemplate(w, name, data); err != nil {
+	t, ok := p.tmpl[name]
+	if !ok {
+		http.Error(w, fmt.Sprintf("template error: unknown template %q", name), http.StatusInternalServerError)
+		return
+	}
+	if err := t.ExecuteTemplate(w, name, data); err != nil {
 		http.Error(w, fmt.Sprintf("template error: %v", err), http.StatusInternalServerError)
 	}
 }
 
-func buildTemplates() *template.Template {
-	t := template.New("admin").Funcs(template.FuncMap{
+// buildTemplates parses each page into its own clone of the layout set. All
+// pages define a block named "content", so parsing them into one shared set
+// would make the last-parsed page's content block win for every render.
+func buildTemplates() map[string]*template.Template {
+	base := template.New("admin").Funcs(template.FuncMap{
 		"json": func(v any) string {
 			b, _ := json.MarshalIndent(v, "", "  ")
 			return string(b)
@@ -310,12 +493,20 @@ func buildTemplates() *template.Template {
 			return s
 		},
 	})
+	template.Must(base.New("layout.html").Parse(layoutTmpl))
 
-	template.Must(t.New("layout.html").Parse(layoutTmpl))
-	template.Must(t.New("dashboard.html").Parse(dashboardTmpl))
-	template.Must(t.New("list.html").Parse(listTmpl))
-	template.Must(t.New("form.html").Parse(formTmpl))
-	return t
+	pages := map[string]string{
+		"dashboard.html": dashboardTmpl,
+		"list.html":      listTmpl,
+		"form.html":      formTmpl,
+	}
+	out := make(map[string]*template.Template, len(pages))
+	for name, src := range pages {
+		c := template.Must(base.Clone())
+		template.Must(c.New(name).Parse(src))
+		out[name] = c
+	}
+	return out
 }
 
 // ─────────────────────────── Helpers ──────────────────────────────
@@ -393,8 +584,8 @@ label{display:block;font-size:.875rem;font-weight:500;margin-bottom:.25rem;color
 </head>
 <body>
 <nav>
-<a href="/admin">{{.Title}}</a>
-{{range .Resources}}<a href="/admin/{{.Slug}}">{{.Name}}</a>{{end}}
+<a href="{{.Prefix}}/">{{.Title}}</a>
+{{range .Resources}}<a href="{{$.Prefix}}/{{.Slug}}">{{.Name}}</a>{{end}}
 </nav>
 <div class="container">
 {{block "content" .}}{{end}}
@@ -407,7 +598,7 @@ const dashboardTmpl = `{{template "layout.html" .}}
 <h2 style="margin-bottom:1.5rem">Dashboard</h2>
 <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:1rem">
 {{range .Resources}}
-<a href="/admin/{{.Slug}}" style="text-decoration:none">
+<a href="{{$.Prefix}}/{{.Slug}}" style="text-decoration:none">
 <div class="card" style="text-align:center;cursor:pointer">
 <h3 style="color:#4f46e5;font-size:1.5rem">{{.Name}}</h3>
 <p style="color:#6b7280;margin-top:.5rem">Manage</p>
@@ -428,10 +619,10 @@ const listTmpl = `{{template "layout.html" .}}
 <table>
 <thead><tr>{{range .Resource.Columns}}<th>{{.}}</th>{{end}}<th>Actions</th></tr></thead>
 <tbody>
-{{range .Rows}}
+{{range $row := .Rows}}
 <tr>
-{{range $.Resource.Columns}}<td>{{index $ .}}</td>{{end}}
-<td><a href="{{$.Prefix}}/{{$.Resource.Slug}}/{{index . "id"}}" class="btn btn-sm btn-primary">Edit</a></td>
+{{range $.Resource.Columns}}<td>{{index $row .}}</td>{{end}}
+<td><a href="{{$.Prefix}}/{{$.Resource.Slug}}/{{index $row "id"}}" class="btn btn-sm btn-primary">Edit</a></td>
 </tr>
 {{else}}<tr><td colspan="99" style="text-align:center;color:#9ca3af">No records found.</td></tr>
 {{end}}
@@ -445,6 +636,7 @@ const formTmpl = `{{template "layout.html" .}}
 <h2 style="margin-bottom:1.5rem">{{if .Row}}Edit{{else}}New{{end}} {{.Resource.Name}}</h2>
 <div class="card">
 <form method="POST">
+<input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 {{if .Row}}<input type="hidden" name="_method" value="PUT">{{end}}
 {{range .Resource.Columns}}
 <div class="form-group">
@@ -455,14 +647,15 @@ const formTmpl = `{{template "layout.html" .}}
 <div style="display:flex;gap:1rem;margin-top:1rem">
 <button type="submit" class="btn btn-primary">Save</button>
 <a href="{{.Prefix}}/{{.Resource.Slug}}" class="btn" style="background:#e5e7eb">Cancel</a>
+</div>
+</form>
 {{if .Row}}
 <form method="POST" style="display:inline" onsubmit="return confirm('Delete?')">
+<input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 <input type="hidden" name="_method" value="DELETE">
 <button class="btn btn-danger btn-sm">Delete</button>
 </form>
 {{end}}
-</div>
-</form>
 </div>
 </div>
 {{end}}`

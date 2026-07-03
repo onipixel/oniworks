@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 
 	"github.com/onipixel/oniworks/framework/config"
 	fwerrors "github.com/onipixel/oniworks/framework/errors"
 	onihttp "github.com/onipixel/oniworks/framework/http"
+	"github.com/onipixel/oniworks/framework/middleware"
 	"github.com/onipixel/oniworks/framework/routing"
 )
 
@@ -23,8 +25,10 @@ type Application struct {
 	Logger *slog.Logger
 
 	kernel    *onihttp.Kernel
+	bootMu    sync.Mutex
 	providers []ServiceProvider
 	booted    bool
+	loadErr   error // first config load error; surfaced by Serve/Err
 }
 
 // New creates and returns a new Application with sensible defaults.
@@ -40,6 +44,10 @@ func New() *Application {
 // Load reads one or more config files (YAML, TOML) and/or .env files.
 // Files are loaded in order; later values override earlier ones.
 //
+// A load failure is recorded and fails the application fast: Serve/ServeAddr
+// refuse to start and return the error (also available via Err). Running with
+// silently-missing config is worse than not starting.
+//
 //	oni.Load("config/app.yaml", ".env")
 func (a *Application) Load(files ...string) *Application {
 	for _, f := range files {
@@ -47,11 +55,11 @@ func (a *Application) Load(files ...string) *Application {
 		switch ext {
 		case ".env", "":
 			if err := config.LoadEnv(f); err != nil {
-				a.Logger.Error("failed to load env file", "path", f, "error", err)
+				a.failLoad(fmt.Errorf("app: load env file %q: %w", f, err))
 			}
 		default:
 			if err := config.Load(a.Config, f); err != nil {
-				a.Logger.Error("failed to load config file", "path", f, "error", err)
+				a.failLoad(fmt.Errorf("app: load config file %q: %w", f, err))
 			}
 		}
 	}
@@ -59,35 +67,65 @@ func (a *Application) Load(files ...string) *Application {
 }
 
 // LoadDir loads all YAML/TOML config files from a directory, keyed by filename.
+// Like Load, a failure is recorded and returned by Serve/Err (fail fast).
 //
 //	oni.LoadDir("config/")  // loads config/app.yaml as "app.*", config/database.yaml as "database.*"
 func (a *Application) LoadDir(dir string) *Application {
 	if err := config.LoadDir(a.Config, dir); err != nil {
-		a.Logger.Error("failed to load config directory", "dir", dir, "error", err)
+		a.failLoad(fmt.Errorf("app: load config directory %q: %w", dir, err))
 	}
 	return a
 }
 
+// failLoad records the first configuration error and logs it.
+func (a *Application) failLoad(err error) {
+	a.Logger.Error("configuration load failed", "error", err)
+	if a.loadErr == nil {
+		a.loadErr = err
+	}
+}
+
+// Err returns the first configuration load error, if any. Serve returns it
+// automatically; call Err directly when not using Serve (e.g. CLI commands).
+func (a *Application) Err() error { return a.loadErr }
+
 // Register adds one or more service providers. Register is called before Boot.
+// If the application has already booted, late-registered providers are booted
+// immediately so they are never left half-initialized.
 func (a *Application) Register(providers ...ServiceProvider) *Application {
+	a.bootMu.Lock()
 	a.providers = append(a.providers, providers...)
+	alreadyBooted := a.booted
+	a.bootMu.Unlock()
+
 	for _, p := range providers {
 		p.Register(a)
+	}
+	if alreadyBooted {
+		for _, p := range providers {
+			p.Boot(a)
+		}
 	}
 	return a
 }
 
 // Boot calls Boot() on all registered providers in registration order.
 // Boot is called automatically by Serve; call it manually if you need services
-// before starting the server (e.g. in CLI commands).
+// before starting the server (e.g. in CLI commands). Boot is safe for
+// concurrent use and runs each provider's Boot exactly once.
 func (a *Application) Boot() *Application {
+	a.bootMu.Lock()
 	if a.booted {
+		a.bootMu.Unlock()
 		return a
 	}
-	for _, p := range a.providers {
+	providers := a.providers
+	a.booted = true
+	a.bootMu.Unlock()
+
+	for _, p := range providers {
 		p.Boot(a)
 	}
-	a.booted = true
 	return a
 }
 
@@ -110,10 +148,11 @@ func (a *Application) Use(mw ...onihttp.MiddlewareFunc) *Application {
 
 // Serve starts the HTTP server. It blocks until shutdown.
 func (a *Application) Serve() error {
+	if err := a.loadErr; err != nil {
+		return err
+	}
 	a.Boot()
-
-	// Install debug-aware error handler automatically.
-	a.Router.OnError(fwerrors.Handler(a.IsDebug()))
+	a.wireDefaults()
 
 	cfg := onihttp.ServerConfig{
 		Host:        a.Config.String("server.host", ""),
@@ -130,7 +169,11 @@ func (a *Application) Serve() error {
 // ServeAddr starts the server on the given address (overrides config).
 // Useful for testing.
 func (a *Application) ServeAddr(addr string) error {
+	if err := a.loadErr; err != nil {
+		return err
+	}
 	a.Boot()
+	a.wireDefaults()
 	cfg := onihttp.DefaultServerConfig()
 	// Parse host:port from addr
 	host, portStr, err := net.SplitHostPort(addr)
@@ -142,9 +185,24 @@ func (a *Application) ServeAddr(addr string) error {
 		cfg.Host = host
 		cfg.Port = port
 	}
-	a.Router.OnError(fwerrors.Handler(a.IsDebug()))
 	a.kernel = onihttp.NewKernel(cfg, a.Router).WithLogger(a.Logger)
 	return a.kernel.Serve()
+}
+
+// wireDefaults installs the framework's default error handler and panic
+// recovery before the server starts.
+//
+// The error handler is chosen by environment (APP_ENV / app.env) via
+// errors.HandlerForEnv: only explicit dev environments ("local", "dev",
+// "development", "debug") render stack traces. APP_DEBUG=true alone no longer
+// enables debug error pages, so a stray debug flag in production can never
+// leak internals.
+func (a *Application) wireDefaults() {
+	a.Router.OnError(fwerrors.HandlerForEnv(a.EnvName()))
+	// Recovery is prepended so a panicking handler returns a clean 500 instead
+	// of resetting the connection. Duplicate Recovery (if the app also added
+	// one) is harmless: the innermost one recovers first.
+	a.Router.Use(middleware.Recovery(middleware.RecoveryConfig{Logger: a.Logger}))
 }
 
 // SetLogger replaces the application logger.
@@ -164,7 +222,13 @@ func (a *Application) IsDebug() bool {
 	return a.Config.Bool("app.debug", false) || os.Getenv("APP_DEBUG") == "true"
 }
 
+// EnvName returns the application environment name (app.env config key,
+// falling back to the APP_ENV environment variable).
+func (a *Application) EnvName() string {
+	return a.Config.String("app.env", os.Getenv("APP_ENV"))
+}
+
 // IsProduction reports whether APP_ENV is "production".
 func (a *Application) IsProduction() bool {
-	return a.Config.String("app.env", os.Getenv("APP_ENV")) == "production"
+	return a.EnvName() == "production"
 }

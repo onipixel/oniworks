@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -202,13 +201,3 @@ func (c *Conn) sendError(msg string) {
 	}
 }
 
-// ─────────────────────────── upgrader ─────────────────────────────
-
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:  4096,
-	WriteBufferSize: 4096,
-	CheckOrigin: func(r *http.Request) bool {
-		// Override in Hub.Options.CheckOrigin for production
-		return true
-	},
-}

@@ -1,9 +1,11 @@
 package middleware
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -104,4 +106,96 @@ func TestCompressLevelHonored(t *testing.T) {
 	}
 }
 
-var _ http.Flusher = (*gzipWriter)(nil) // gzipWriter must remain a Flusher
+// TestCompressSniffsMissingContentType is the mislabel regression: a handler
+// that writes a body without setting Content-Type used to get its COMPRESSED
+// bytes sniffed by net/http and be served as application/x-gzip. The middleware
+// must sniff the uncompressed first chunk and set the real type itself.
+func TestCompressSniffsMissingContentType(t *testing.T) {
+	body := strings.Repeat("plain text payload for sniffing ", 50)
+	rr := runCompress(t, true, func(c *onihttp.Context) error {
+		_, err := c.Response.Write([]byte(body)) // no Content-Type set
+		return err
+	})
+
+	ct := rr.Header().Get("Content-Type")
+	if !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("sniffed Content-Type = %q, want text/plain*", ct)
+	}
+	if rr.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatal("sniffed text should still be compressed")
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(rr.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("body is not valid gzip: %v", err)
+	}
+	out, _ := io.ReadAll(gr)
+	if string(out) != body {
+		t.Fatal("decompressed body does not round-trip")
+	}
+}
+
+// TestCompressSniffsBinaryAndSkips verifies binary content written without a
+// Content-Type is sniffed (image/png) and NOT compressed.
+func TestCompressSniffsBinaryAndSkips(t *testing.T) {
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0x00}, 100)...)
+	rr := runCompress(t, true, func(c *onihttp.Context) error {
+		_, err := c.Response.Write(png) // no Content-Type set
+		return err
+	})
+	if got := rr.Header().Get("Content-Type"); got != "image/png" {
+		t.Fatalf("sniffed Content-Type = %q, want image/png", got)
+	}
+	if rr.Header().Get("Content-Encoding") == "gzip" {
+		t.Fatal("sniffed binary must not be gzipped")
+	}
+	if !bytes.Equal(rr.Body.Bytes(), png) {
+		t.Fatal("binary body should pass through unchanged")
+	}
+}
+
+// TestCompressVaryAlwaysSet is the cache-poisoning regression: Vary must be
+// present even when the client did NOT send Accept-Encoding: gzip.
+func TestCompressVaryAlwaysSet(t *testing.T) {
+	rr := runCompress(t, false, func(c *onihttp.Context) error {
+		return c.String(200, "hi")
+	})
+	if got := rr.Header().Get("Vary"); got != "Accept-Encoding" {
+		t.Fatalf("Vary = %q, want Accept-Encoding even without gzip clients", got)
+	}
+}
+
+// fakeHijacker is a ResponseWriter that records Hijack calls.
+type fakeHijacker struct {
+	http.ResponseWriter
+	hijacked bool
+}
+
+func (f *fakeHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	f.hijacked = true
+	return nil, nil, nil
+}
+
+// TestCompressHijackDelegates verifies WebSocket-style upgrades work under
+// Compress: Hijack must be forwarded to the underlying writer.
+func TestCompressHijackDelegates(t *testing.T) {
+	fh := &fakeHijacker{ResponseWriter: httptest.NewRecorder()}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	c := onihttp.NewContext(fh, req, nil)
+
+	h := Compress()(func(c *onihttp.Context) error {
+		_, _, err := c.Response.Hijack()
+		return err
+	})
+	if err := h(c); err != nil {
+		t.Fatalf("Hijack through Compress failed: %v", err)
+	}
+	if !fh.hijacked {
+		t.Fatal("Hijack was not delegated to the underlying writer")
+	}
+}
+
+var (
+	_ http.Flusher  = (*gzipWriter)(nil) // gzipWriter must remain a Flusher
+	_ http.Hijacker = (*gzipWriter)(nil) // and a Hijacker (WebSocket upgrades)
+)

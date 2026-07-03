@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,12 @@ type Builder struct {
 	withTrashed bool
 	softDelete  bool
 
+	// released is set when the builder is returned to the pool. Terminal
+	// methods refuse to run on a released builder — reusing one after a
+	// terminal call is a correctness hazard (the pool may have handed it to
+	// another goroutine already).
+	released bool
+
 	// err holds the first error produced by a chained builder method (e.g. an
 	// unsafe identifier passed to Select/OrderBy/GroupBy). Terminal methods
 	// return it before touching the database, so invalid input fails closed.
@@ -86,6 +93,7 @@ func (b *Builder) reset() {
 	b.rawArgs = nil
 	b.withTrashed = false
 	b.softDelete = false
+	b.released = false
 	b.err = nil
 }
 
@@ -97,7 +105,15 @@ func (b *Builder) setErr(format string, args ...any) {
 }
 
 // release returns the builder to the pool. Call defer b.release() in terminal methods.
-func (b *Builder) release() { builderPool.Put(b) }
+func (b *Builder) release() {
+	b.released = true
+	builderPool.Put(b)
+}
+
+// errBuilderReleased is returned by terminal methods invoked on a builder that
+// has already executed. Builders are single-use: create a fresh one via
+// db.Table(...) or db.Raw(...) for each query.
+var errBuilderReleased = fmt.Errorf("database: builder already executed and released — builders are single-use; create a new one with db.Table or db.Raw")
 
 // ─────────────────────────── Builder API ──────────────────────────
 
@@ -213,10 +229,14 @@ func (b *Builder) Limit(n int) *Builder { b.limit = n; return b }
 // Offset sets the number of results to skip.
 func (b *Builder) Offset(n int) *Builder { b.offset = n; return b }
 
-// Join adds an INNER JOIN.
+// Join adds an INNER JOIN. The clause is raw, unescaped SQL — the caller is
+// responsible for ensuring it is safe. Never pass user input directly.
+//
+//	db.Table("posts").Join("users ON users.id = posts.user_id")
 func (b *Builder) Join(clause string) *Builder { b.joins = append(b.joins, "JOIN "+clause); return b }
 
-// LeftJoin adds a LEFT JOIN.
+// LeftJoin adds a LEFT JOIN. The clause is raw, unescaped SQL — the caller is
+// responsible for ensuring it is safe. Never pass user input directly.
 func (b *Builder) LeftJoin(clause string) *Builder {
 	b.joins = append(b.joins, "LEFT JOIN "+clause)
 	return b
@@ -241,14 +261,27 @@ func (b *Builder) GroupBy(cols ...string) *Builder {
 // responsible for safety — never pass user input directly.
 func (b *Builder) GroupByRaw(expr string) *Builder { b.groupBys = append(b.groupBys, expr); return b }
 
-// Having adds a HAVING clause.
+// Having adds a HAVING clause. Repeated calls accumulate and are AND-joined,
+// like Where. The clause is raw, unescaped SQL — the caller is responsible for
+// ensuring it is safe. Never pass user input directly; use ? placeholders for
+// values.
+//
+//	db.Table("orders").GroupBy("user_id").Having("COUNT(*) > ?", 5)
 func (b *Builder) Having(clause string, args ...any) *Builder {
-	b.having = clause
-	b.havingArgs = args
+	if b.having == "" {
+		b.having = "(" + clause + ")"
+	} else {
+		b.having += " AND (" + clause + ")"
+	}
+	b.havingArgs = append(b.havingArgs, args...)
 	return b
 }
 
 // With eager-loads the named relationships after the main query executes.
+//
+// Note: relations are loaded WITHOUT soft-delete scoping — soft-deleted related
+// rows are included, because the related model's soft-delete configuration is
+// not known at load time.
 //
 //	db.Table("users").With("Posts", "Role").All(&users)
 func (b *Builder) With(relations ...string) *Builder {
@@ -268,6 +301,9 @@ func (b *Builder) SoftDelete() *Builder { b.softDelete = true; return b }
 // First executes the query and scans a single row into dest.
 // Returns ErrNotFound if no row matches.
 func (b *Builder) First(dest any) error {
+	if b.released {
+		return errBuilderReleased
+	}
 	defer b.release()
 	if b.err != nil {
 		return b.err
@@ -291,15 +327,21 @@ func (b *Builder) First(dest any) error {
 		_ = rows.Close()
 		return err
 	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	callHook(dest, hookAfterFind, b.db)
 	if len(b.withs) > 0 {
-		_ = b.db.LoadContext(b.ctx, dest, b.withs...)
+		return b.db.LoadContext(b.ctx, dest, b.withs...)
 	}
-	return rows.Close()
+	return nil
 }
 
 // All executes the query and scans all rows into dest (must be a pointer to a slice).
 func (b *Builder) All(dest any) error {
+	if b.released {
+		return errBuilderReleased
+	}
 	defer b.release()
 	if b.err != nil {
 		return b.err
@@ -314,15 +356,21 @@ func (b *Builder) All(dest any) error {
 		_ = rows.Close()
 		return err
 	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	callSliceHook(dest, hookAfterFind, b.db)
 	if len(b.withs) > 0 {
-		_ = b.db.LoadContext(b.ctx, dest, b.withs...)
+		return b.db.LoadContext(b.ctx, dest, b.withs...)
 	}
-	return rows.Close()
+	return nil
 }
 
 // Count executes a COUNT(*) query and returns the result.
 func (b *Builder) Count() (int64, error) {
+	if b.released {
+		return 0, errBuilderReleased
+	}
 	defer b.release()
 	if b.err != nil {
 		return 0, b.err
@@ -361,10 +409,19 @@ type Page[T any] struct {
 // Paginate executes a COUNT and a SELECT with LIMIT/OFFSET and returns a Page.
 // page is 1-based.
 func (b *Builder) Paginate(page, perPage int, dest any) (*Page[any], error) {
+	if b.released {
+		return nil, errBuilderReleased
+	}
 	if b.err != nil {
 		err := b.err
 		b.release()
 		return nil, err
+	}
+	if b.rawSQL != "" {
+		// A Raw builder has no table name to COUNT against, so the Total would
+		// be computed from an empty FROM clause. Fail loudly instead.
+		b.release()
+		return nil, fmt.Errorf("database: Paginate does not support Raw builders — use Table() with Where/Join instead")
 	}
 	if page < 1 {
 		page = 1
@@ -453,6 +510,9 @@ func sliceToAny(dest any) []any {
 //	var emails []string
 //	db.Table("users").Pluck("email", &emails)
 func (b *Builder) Pluck(col string, dest any) error {
+	if b.released {
+		return errBuilderReleased
+	}
 	defer b.release()
 	if b.err != nil {
 		return b.err
@@ -475,7 +535,13 @@ func (b *Builder) Pluck(col string, dest any) error {
 // Insert inserts dest (a model pointer) and calls BeforeCreate / AfterCreate hooks.
 // dest must be a struct pointer; for map[string]any use InsertMap instead.
 func (b *Builder) Insert(dest any) error {
+	if b.released {
+		return errBuilderReleased
+	}
 	defer b.release()
+	if b.err != nil {
+		return b.err
+	}
 	if _, ok := dest.(map[string]any); ok {
 		return fmt.Errorf("database: Insert: maps are not supported; use InsertMap instead")
 	}
@@ -495,7 +561,9 @@ func (b *Builder) Insert(dest any) error {
 		var err error
 		if b.db.driver == DriverPostgres {
 			pkCol := info.primaryKeyCol()
-			row := b.db.sqlDB.QueryRowContext(b.ctx, query+" RETURNING \""+pkCol+"\"", args...)
+			// Must go through queryRowContext so the INSERT joins the active
+			// transaction (if any) and is logged like every other query.
+			row := b.db.queryRowContext(b.ctx, query+" RETURNING "+b.db.grammar.QuoteIdent(pkCol), args...)
 			err = row.Scan(&id)
 		} else {
 			res, e := b.db.execContext(b.ctx, query, args...)
@@ -519,10 +587,18 @@ func (b *Builder) Insert(dest any) error {
 
 // InsertMap inserts a row from a plain map[string]any. Column order is sorted
 // for determinism. Hooks are not called. "created_at" and "updated_at" are
-// injected as UTC RFC3339 strings when not already present in the map.
+// injected as UTC time.Time values when not already present in the map, so
+// each driver formats the timestamp natively (MySQL DATETIME rejects RFC3339
+// strings in strict mode).
 func (b *Builder) InsertMap(data map[string]any) error {
+	if b.released {
+		return errBuilderReleased
+	}
 	defer b.release()
-	now := time.Now().UTC().Format(time.RFC3339)
+	if b.err != nil {
+		return b.err
+	}
+	now := time.Now().UTC()
 	if _, ok := data["created_at"]; !ok {
 		data["created_at"] = now
 	}
@@ -544,10 +620,21 @@ func (b *Builder) InsertMap(data map[string]any) error {
 	return err
 }
 
-// Save updates all fields of dest, calling BeforeSave / AfterSave hooks.
+// Save updates all fields of dest by primary key. Save always takes the update
+// path, so it fires BeforeSave → BeforeUpdate before the UPDATE and
+// AfterUpdate → AfterSave after it.
 func (b *Builder) Save(dest any) error {
+	if b.released {
+		return errBuilderReleased
+	}
 	defer b.release()
+	if b.err != nil {
+		return b.err
+	}
 	if err := callHook(dest, hookBeforeSave, b.db); err != nil {
+		return err
+	}
+	if err := callHook(dest, hookBeforeUpdate, b.db); err != nil {
 		return err
 	}
 	info := getStructInfo(dest)
@@ -565,13 +652,22 @@ func (b *Builder) Save(dest any) error {
 	if _, err := b.db.execContext(b.ctx, query, args...); err != nil {
 		return err
 	}
+	if err := callHook(dest, hookAfterUpdate, b.db); err != nil {
+		return err
+	}
 	return callHook(dest, hookAfterSave, b.db)
 }
 
 // Update updates specific columns for rows matching the WHERE clause.
 //
 //	db.Table("users").Where("id = ?", 1).Update(database.Map{"name": "Alice"})
+//
+// On a SoftDelete() builder, soft-deleted rows are excluded from the UPDATE
+// unless WithTrashed() is set.
 func (b *Builder) Update(data Map) error {
+	if b.released {
+		return errBuilderReleased
+	}
 	defer b.release()
 	if b.err != nil {
 		return b.err
@@ -595,6 +691,9 @@ func (b *Builder) Update(data Map) error {
 //
 //	db.Table("users").Where("id = ?", id).Delete()
 func (b *Builder) Delete() error {
+	if b.released {
+		return errBuilderReleased
+	}
 	defer b.release()
 	if b.err != nil {
 		return b.err
@@ -609,12 +708,12 @@ func (b *Builder) Delete() error {
 }
 
 // buildDeleteStmt returns the statement Delete will execute. On a soft-delete
-// builder it is an UPDATE stamping deleted_at; otherwise a real DELETE. Use
-// ForceDelete to bypass soft delete.
+// builder it is an UPDATE stamping deleted_at (as a time.Time so each driver
+// formats it natively) that skips already-deleted rows; otherwise a real
+// DELETE. Use ForceDelete to bypass soft delete.
 func (b *Builder) buildDeleteStmt() (string, []any) {
 	if b.softDelete {
-		now := time.Now().UTC().Format(time.RFC3339)
-		return b.buildUpdate([]string{"deleted_at"}, []any{now})
+		return b.buildUpdate([]string{"deleted_at"}, []any{time.Now().UTC()})
 	}
 	return b.buildDelete()
 }
@@ -628,20 +727,30 @@ func (b *Builder) ForceDelete() error {
 }
 
 // Exec executes a raw write query (INSERT, UPDATE, DELETE) that returns no rows.
-// Intended for use with Raw() for statements like INSERT ... ON CONFLICT DO NOTHING.
+// It requires a Raw() builder — calling Exec on a Table() builder returns an
+// error rather than guessing at a statement (previously it fell back to an
+// unguarded DELETE).
 func (b *Builder) Exec() error {
-	defer b.release()
-	query, args := b.rawSQL, b.rawArgs
-	if query == "" {
-		query, args = b.buildDelete()
+	if b.released {
+		return errBuilderReleased
 	}
-	query, args = b.normalizePlaceholders(query, args...)
+	defer b.release()
+	if b.err != nil {
+		return b.err
+	}
+	if b.rawSQL == "" {
+		return fmt.Errorf("database: Exec requires a raw query — use db.Raw(...); for deletes use Delete()")
+	}
+	query, args := b.normalizePlaceholders(b.rawSQL, b.rawArgs...)
 	_, err := b.db.execContext(b.ctx, query, args...)
 	return err
 }
 
 // Scan executes a raw query and scans a single scalar value.
 func (b *Builder) Scan(dest any) error {
+	if b.released {
+		return errBuilderReleased
+	}
 	defer b.release()
 	if b.err != nil {
 		return b.err
@@ -711,19 +820,9 @@ func (b *Builder) buildSelect() (string, []any) {
 
 	// WHERE
 	where, wArgs := b.buildWhere()
-	sdClause := ""
-	if b.softDelete && !b.withTrashed {
-		sdClause = b.db.grammar.QuoteIdent("deleted_at") + " IS NULL"
-	}
-	if where != "" || sdClause != "" {
+	if clause := b.combineWhere(where); clause != "" {
 		sb.WriteString(" WHERE ")
-		if sdClause != "" && where != "" {
-			sb.WriteString(sdClause + " AND (" + where + ")")
-		} else if sdClause != "" {
-			sb.WriteString(sdClause)
-		} else {
-			sb.WriteString(where)
-		}
+		sb.WriteString(clause)
 		args = append(args, wArgs...)
 	}
 
@@ -749,12 +848,39 @@ func (b *Builder) buildSelect() (string, []any) {
 	// LIMIT / OFFSET
 	if b.limit > 0 {
 		sb.WriteString(fmt.Sprintf(" LIMIT %d", b.limit))
+	} else if b.offset > 0 && b.db.driver == DriverMySQL {
+		// MySQL cannot express OFFSET without LIMIT; the documented idiom is a
+		// LIMIT of 2^64-1 ("all remaining rows").
+		sb.WriteString(" LIMIT 18446744073709551615")
 	}
 	if b.offset > 0 {
 		sb.WriteString(fmt.Sprintf(" OFFSET %d", b.offset))
 	}
 
 	return sb.String(), args
+}
+
+// softDeleteClause returns the deleted_at guard for the current builder state,
+// or "" when soft-delete scoping does not apply.
+func (b *Builder) softDeleteClause() string {
+	if b.softDelete && !b.withTrashed {
+		return b.db.grammar.QuoteIdent("deleted_at") + " IS NULL"
+	}
+	return ""
+}
+
+// combineWhere merges the soft-delete guard with the user WHERE clause. It
+// returns "" when there is nothing to filter on.
+func (b *Builder) combineWhere(where string) string {
+	sd := b.softDeleteClause()
+	switch {
+	case sd != "" && where != "":
+		return sd + " AND (" + where + ")"
+	case sd != "":
+		return sd
+	default:
+		return where
+	}
 }
 
 func (b *Builder) buildInsert(cols []string, vals []any) (string, []any) {
@@ -783,8 +909,11 @@ func (b *Builder) buildUpdate(cols []string, vals []any) (string, []any) {
 		b.db.grammar.QuoteIdent(b.table),
 		strings.Join(setClauses, ", "),
 	)
-	if where != "" {
-		query += " WHERE " + where
+	// Apply the same soft-delete scope as SELECT: an Update on a SoftDelete()
+	// builder must not touch trashed rows, and a soft Delete must not re-stamp
+	// rows that are already deleted.
+	if clause := b.combineWhere(where); clause != "" {
+		query += " WHERE " + clause
 	}
 	return query, args
 }
@@ -943,20 +1072,64 @@ func (b *Builder) sanitizeOrderBy(clause string) (string, bool) {
 // normalizePlaceholders converts "?" placeholders to database-native ones
 // ($1, $2, ... for Postgres; "?" stays for MySQL).
 func (b *Builder) normalizePlaceholders(query string, args ...any) (string, []any) {
-	if b.db.driver != DriverPostgres {
-		return query, args
+	return translatePlaceholders(b.db.driver, query), args
+}
+
+// translatePlaceholders is the single implementation of placeholder rewriting
+// shared by the builder and the relation loader. It converts "?" to the
+// dialect's native placeholder ($1, $2, ... for Postgres), with two safety
+// rules:
+//
+//   - "?" inside single- or double-quoted literals is left untouched, so
+//     string values like 'why?' and quoted identifiers survive intact.
+//   - "??" is an escape for a literal "?" (e.g. the Postgres JSONB "?"
+//     operator): it is emitted as a single "?" and never numbered.
+func translatePlaceholders(driver Driver, query string) string {
+	if driver != DriverPostgres && !strings.Contains(query, "??") {
+		return query
 	}
 	var sb strings.Builder
+	sb.Grow(len(query) + 8)
 	n := 0
-	for _, ch := range query {
-		if ch == '?' {
-			n++
-			sb.WriteString(fmt.Sprintf("$%d", n))
-		} else {
-			sb.WriteRune(ch)
+	var inQuote byte // 0 when outside a literal, otherwise '\'' or '"'
+	for i := 0; i < len(query); i++ {
+		ch := query[i]
+		if inQuote != 0 {
+			sb.WriteByte(ch)
+			if ch == inQuote {
+				// A doubled quote ('' or "") is an escaped quote inside the
+				// literal — consume both and stay inside.
+				if i+1 < len(query) && query[i+1] == inQuote {
+					sb.WriteByte(query[i+1])
+					i++
+					continue
+				}
+				inQuote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '\'', '"':
+			inQuote = ch
+			sb.WriteByte(ch)
+		case '?':
+			if i+1 < len(query) && query[i+1] == '?' {
+				sb.WriteByte('?')
+				i++
+				continue
+			}
+			if driver == DriverPostgres {
+				n++
+				sb.WriteByte('$')
+				sb.WriteString(strconv.Itoa(n))
+			} else {
+				sb.WriteByte('?')
+			}
+		default:
+			sb.WriteByte(ch)
 		}
 	}
-	return sb.String(), args
+	return sb.String()
 }
 
 // ErrNotFound is returned by First when no matching row is found.

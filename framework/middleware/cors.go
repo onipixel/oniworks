@@ -89,15 +89,22 @@ func CORS(cfg ...CORSConfig) onihttp.MiddlewareFunc {
 				}
 			}
 
-			// Handle preflight
-			if ctx.Method() == http.MethodOptions {
-				if allowHeaders != "" {
-					h.Set("Access-Control-Allow-Headers", allowHeaders)
+			// Handle preflight. A real preflight is OPTIONS + Origin +
+			// Access-Control-Request-Method; a plain OPTIONS request (e.g. an
+			// API capability probe) must fall through to the handler.
+			if ctx.Method() == http.MethodOptions &&
+				ctx.Request.Header.Get("Access-Control-Request-Method") != "" {
+				if allowed {
+					if allowHeaders != "" {
+						h.Set("Access-Control-Allow-Headers", allowHeaders)
+					}
+					h.Set("Access-Control-Allow-Methods", allowMethods)
+					if maxAge != "" {
+						h.Set("Access-Control-Max-Age", maxAge)
+					}
 				}
-				h.Set("Access-Control-Allow-Methods", allowMethods)
-				if maxAge != "" {
-					h.Set("Access-Control-Max-Age", maxAge)
-				}
+				// Disallowed preflight: 204 with no CORS allow headers (the
+				// browser then blocks the actual request).
 				ctx.Response.WriteHeader(http.StatusNoContent)
 				return nil
 			}

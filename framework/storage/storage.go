@@ -4,6 +4,7 @@ package storage
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"time"
 )
@@ -50,13 +51,25 @@ func NewManager(defaultDisk string, disks map[string]Disk) *Manager {
 	return &Manager{disks: disks, Default: defaultDisk}
 }
 
-// Disk returns a named disk, or panics if not found.
+// Disk returns a named disk. It panics if the disk is not configured — use it
+// only with names you registered at startup; prefer DiskErr when the name
+// comes from config or user input.
 func (m *Manager) Disk(name string) Disk {
-	d, ok := m.disks[name]
-	if !ok {
-		panic("storage: unknown disk " + name)
+	d, err := m.DiskErr(name)
+	if err != nil {
+		panic(err.Error())
 	}
 	return d
+}
+
+// DiskErr returns a named disk, or an error if no disk is registered under
+// that name. This is the non-panicking counterpart of Disk.
+func (m *Manager) DiskErr(name string) (Disk, error) {
+	d, ok := m.disks[name]
+	if !ok {
+		return nil, fmt.Errorf("storage: unknown disk %q", name)
+	}
+	return d, nil
 }
 
 // Put writes to the default disk.
