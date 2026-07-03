@@ -2,7 +2,7 @@
 
 <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go" alt="Go 1.25+">
 <img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="MIT License">
-<img src="https://img.shields.io/badge/status-1.0%20release%20candidate-blue?style=flat" alt="1.0 Release Candidate">
+<img src="https://img.shields.io/badge/version-v1.0.0-blue?style=flat" alt="v1.0.0">
 <img src="https://img.shields.io/badge/PostgreSQL-primary-336791?style=flat&logo=postgresql" alt="PostgreSQL">
 
 # OniWorks
@@ -439,7 +439,7 @@ Follow this repo for updates.
 
 ## Status
 
-**1.0 release candidate.** The framework has been through two full audit-and-hardening
+**v1.0.0.** The framework has been through two full audit-and-hardening
 passes (security defaults, data-layer correctness, concurrency under load, hot-path
 performance) — every fix locked in with a regression test. 29 test packages, a live-Postgres
 integration suite, a two-node realtime integration test, and CI running the race detector,
@@ -460,7 +460,8 @@ a perf-regression gate, a stress smoke, and a coverage ratchet.
 - [x] Vite + TypeScript + Tailwind v4 + typed API client generation
 - [x] TS realtime client (`@oniworks/socket`)
 - [x] Stress suite + CI gates
-- [ ] `v1.0.0` tag + hosted documentation site (oniworks.dev)
+- [x] `v1.0.0` tagged — CI fully green (race detector, live Postgres, perf gate, stress)
+- [ ] Hosted documentation site (oniworks.dev)
 - [ ] OniMail package (coming soon)
 - [ ] OAuth / social login, 2FA, image processing (post-1.0)
 

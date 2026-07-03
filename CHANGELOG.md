@@ -4,7 +4,7 @@ All notable changes to OniWorks are documented here.
 
 ---
 
-## Unreleased — Production audit pass 2 + feature completion (toward 1.0)
+## v1.0.0 — 2026-07-03 — Production audit pass 2 + feature completion
 
 A second full-framework audit (performance, correctness, scale) followed by the
 feature work that closes the remaining 1.0 roadmap items. **29 test packages
@@ -50,7 +50,7 @@ ratchet.
 
 ---
 
-## Unreleased — Hardening pass (toward v1.2 / 1.0)
+## Included in v1.0.0 — Hardening pass (2026-06-29)
 
 A full-framework security, correctness, and polish sweep. See `ROADMAP.md` and
 `HARDENING.md` for the milestone plan. **24/28 modules now tested** (was 12/28),
