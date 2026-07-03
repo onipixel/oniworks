@@ -2,7 +2,7 @@
 
 <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go" alt="Go 1.25+">
 <img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="MIT License">
-<img src="https://img.shields.io/badge/status-alpha-orange?style=flat" alt="Alpha">
+<img src="https://img.shields.io/badge/status-1.0%20release%20candidate-blue?style=flat" alt="1.0 Release Candidate">
 <img src="https://img.shields.io/badge/PostgreSQL-primary-336791?style=flat&logo=postgresql" alt="PostgreSQL">
 
 # OniWorks
@@ -29,23 +29,24 @@ Most Go web libraries give you routing and leave the rest to you. OniWorks gives
 
 | Feature | Status |
 |---|---|
-| HTTP routing + middleware | ✅ |
-| Query builder (PostgreSQL + MySQL) | ✅ |
+| HTTP routing (radix tree, zero-alloc dispatch) + middleware | ✅ |
+| Query builder (PostgreSQL + MySQL) — upsert, aggregates, chunking, cursor pagination | ✅ |
 | Migrations + seeders | ✅ |
 | Auth (JWT + sessions + CSRF + RBAC) | ✅ |
-| Request validation (`c.Validate()`) | ✅ |
-| WebSocket realtime (Oni Socket) | ✅ |
-| Distributed in-memory store (Oni Memory) | ✅ |
-| Queue + background jobs | ✅ |
+| Request validation (`c.Validate()`, custom messages) | ✅ |
+| WebSocket realtime (Oni Socket) — multi-node verified | ✅ |
+| Distributed in-memory store (Oni Memory) — gossip or Redis sync | ✅ |
+| Queue + background jobs (at-least-once, memory + Redis) | ✅ |
 | Scheduler / cron | ✅ |
+| Sessions (memory + Redis drivers) | ✅ |
 | Mail / SMTP | ✅ |
 | File storage (local + S3-compatible) | ✅ |
 | Auto TLS via Caddy (Oni Deploy) | ✅ |
 | CLI code generator (`oni make:*`) | ✅ |
-| Admin panel (auto-generated CRUD) | ✅ |
+| Admin panel (auto-generated CRUD, CSRF-protected) | ✅ |
 | Prometheus metrics + health checks | ✅ |
 | Vite + TypeScript + Tailwind v4 | ✅ |
-| TypeScript type generation from Go structs | ✅ |
+| TypeScript generation — types **and** a typed API client from your routes | ✅ |
 
 ---
 
@@ -184,14 +185,43 @@ page, err := db.Table("posts").
     Paginate(1, 20, &posts)
 // page.Total, page.LastPage, page.From, page.To
 
-// Soft deletes
-err := db.Table("posts").SoftDelete().Where("user_id = ?", id).All(&posts)
+// Cursor (keyset) pagination — scales past OFFSET
+next, err := db.Table("posts").Where("published = ?", true).
+    CursorPaginate("id", lastID, 20, &posts)
 
-// Transactions with savepoints (auto-rollback on panic)
+// Soft deletes — with the full lifecycle
+db.Table("posts").SoftDelete().Where("user_id = ?", id).All(&posts)
+db.Table("posts").SoftDelete().OnlyTrashed().Where("user_id = ?", id).Restore()
+
+// Aggregates, atomic counters, upserts
+total, _ := db.Table("orders").Where("status = ?", "paid").Sum("amount")
+db.Table("posts").Where("id = ?", id).Increment("views", 1)
+db.Table("settings").UpsertMap(
+    database.Map{"key": "theme", "value": "dark"},
+    []string{"key"}, []string{"value"},
+)
+
+// Grouped conditions + subqueries
+db.Table("users").
+    WhereGroup(func(q *database.Builder) {
+        q.Where("role = ?", "admin").OrWhere("role = ?", "editor")
+    }).
+    WhereInSub("team_id", db.Table("teams").Select("id").Where("active = ?", true)).
+    All(&users)
+
+// Batch processing without loading everything
+db.Table("events").ChunkByID(1000, func(batch []map[string]any) error {
+    return process(batch)
+})
+
+// Transactions with savepoints (auto-rollback + re-panic on panic)
 err := db.Transaction(func(tx *database.DB) error {
     tx.Table("accounts").Where("id = ?", from).Update(database.Map{"balance": newBal})
     return tx.Table("accounts").Where("id = ?", to).Update(database.Map{"balance": newBal2})
 })
+
+// Debugging: see the SQL without running it
+sql, args, _ := db.Table("users").Where("active = ?", true).ToSQL()
 ```
 
 ### Request Validation
@@ -211,16 +241,43 @@ func createUser(c *onihttp.Context) error {
 }
 ```
 
+Nested structs validate recursively, unknown rule names fail loudly instead of
+silently passing, and messages are customizable per validator
+(`v.SetMessage("min", "{field} needs at least {param} characters")`) or per
+field (`validate_msg:"required=Please enter your name"`).
+
+### End-to-end types: Go → TypeScript
+
+Generate TS interfaces from your Go structs **and** a typed, dependency-free
+fetch client from your named routes:
+
+```go
+frontend.GenerateTypes("app/models", "resources/ts/types.generated.ts")
+frontend.GenerateClient(router.Routes(), "resources/ts/api.generated.ts",
+    frontend.WithTypesImport("./types.generated"),
+    frontend.WithRouteTypes("user.show", "", "User"),
+    frontend.WithRouteTypes("user.create", "CreateUserRequest", "User"),
+)
+```
+
+```typescript
+import { api } from "./api.generated"
+
+const user = await api.user.show({ id: 42 })          // Promise<User>
+const made = await api.user.create({ name: "Alice" }) // typed body + response
+// non-2xx throws ApiError with .status and the parsed body
+```
+
 ### Oni Socket — Realtime Platform
 
 Oni Socket is not just a WebSocket wrapper — it is a full realtime platform:
 
 - **Channel routing** with `{param}` captures
-- **Presence** — know who is online per channel
-- **Backpressure** — bounded send buffer per connection, slow clients dropped gracefully
+- **Presence** — know who is online per channel, across nodes, refreshed automatically
+- **Backpressure** — bounded send buffer per connection, slow clients dropped gracefully; broadcast cost is independent of how many connections the node holds
 - **Per-connection auth** (JWT or session, during HTTP upgrade)
-- **Reconnect/resume** with server-side event buffer and `last_event_id` replay
-- **Cross-node broadcast** via Oni Memory pub/sub (no Redis required by default)
+- **Reconnect/resume** with server-side event buffer and `last_event_id` replay (buffers evict when idle)
+- **Cross-node broadcast** via Oni Memory pub/sub (no Redis required by default) — covered by a real two-node integration test: a broadcast originating on node 2 reaches node 1's clients exactly once. See the [scaling guide](docs/scaling.md).
 
 ```go
 hub := realtime.New(realtime.Options{
@@ -256,33 +313,59 @@ cancel := mem.Subscribe("orders.*", func(topic string, payload any) {
 })
 ```
 
+Memory-first is the default everywhere: a single node needs no external
+services. For multi-node, choose your transport — the built-in gossip cluster
+(authenticated with a shared secret, vector-clock LWW with delete tombstones)
+or Redis (`memory.Options{RedisURL}`). Sessions and the queue have Redis
+drivers too. See [docs/scaling.md](docs/scaling.md).
+
 ---
 
-## Performance (stress test, 50 workers, Go 1.25, Windows)
+## Performance
+
+The router is a per-method radix tree with pooled contexts and precomposed
+middleware chains — dispatch is **zero-allocation** and independent of how many
+routes you register (`go test -bench . ./framework/routing/`, Ryzen 9 7940HS):
+
+| Hot path (63 registered routes) | ns/op | allocs/op |
+|---|---|---|
+| Static route | **47** | **0** |
+| Param route (`/users/:id`) | **56** | **0** |
+| Param route + 3 middleware | **60** | **0** |
+| Wildcard (`/static/*filepath`) | **54** | **0** |
+
+CI enforces this: a perf gate fails the build on any allocation regression, and
+a stress smoke runs on every push.
+
+Under concurrent load (`testing/stress`, 50 workers, Go 1.25, Windows):
 
 | Component | Test | Throughput |
 |---|---|---|
-| HTTP Router | GET (in-process) | **1.8M req/s** |
+| HTTP Router | GET (in-process) | **1.6M req/s** |
+| HTTP Router | GET with 2 params | **1.4M req/s** |
 | HTTP Router | POST + JSON bind | **1.1M req/s** |
-| HTTP Router | TCP round-trip | **8K req/s** |
-| Oni Memory | Get (10K keys) | **8.1M ops/s** |
-| Oni Memory | Incr (50-way contention) | **2.3M ops/s** |
-| Oni Memory | Pub/Sub (20 subscribers) | **7.2M msg/s effective** |
-| PostgreSQL | SELECT by PK | **194K qps** |
-| PostgreSQL | INSERT | **59K qps** |
-| PostgreSQL | Transaction (R+W) | **17K tx/s** |
-| WebSocket | Round-trip echo | **590K msg/s** |
-| WebSocket | Broadcast delivery | **100% to 50 conns** |
+| HTTP Router | TCP round-trip | **10K req/s** |
+| Oni Memory | Get (10K keys) | **8.7M ops/s** |
+| Oni Memory | Incr (50-way contention) | **2.9M ops/s** |
+| Oni Memory | Pub/Sub (20 subscribers) | **21M msg/s effective** |
+| PostgreSQL* | SELECT by PK | **194K qps** |
+| PostgreSQL* | INSERT | **59K qps** |
+| PostgreSQL* | Transaction (R+W) | **17K tx/s** |
+| WebSocket | Round-trip echo | **544K msg/s** |
+| WebSocket | Broadcast delivery | **100% to 50 conns** (78,750/78,750) |
 
-Run the stress suite: `go run ./testing/stress --workers 50 --duration 8s`
+<sub>*PostgreSQL rows are from an earlier run against a local Postgres 18; the rest were re-measured after the router rewrite.</sub>
+
+Run it yourself: `go run ./testing/stress --workers 50 --duration 8s`
 
 ---
 
 ## CLI
 
 ```bash
-oni new <name>                  Create a new project
+oni new <name>                  Create a new project (with .air.toml for hot reload)
 oni new <name> --frontend       Create with Vite + TypeScript + Tailwind
+oni new <name> --force          Overwrite an existing directory
 
 oni serve                       Start dev server (uses Air if installed)
 oni build                       Compile production binary
@@ -311,7 +394,7 @@ oni db:seed                     Run seeders
 # Operations
 oni queue:work                  Start queue worker
 oni schedule:run                Run scheduled tasks
-oni route:list                  List all routes
+oni route:list                  List all routes (--json for tooling)
 oni key:generate                Generate APP_KEY
 oni health                      Run health checks
 ```
@@ -328,6 +411,7 @@ oni health                      Run health checks
 | [Authentication](docs/auth.md) | JWT, session auth, CSRF, RBAC |
 | [Realtime — Oni Socket](docs/realtime.md) | WebSockets, channels, presence |
 | [Oni Memory](docs/memory.md) | KV store, pub/sub, distributed mode |
+| [Scaling](docs/scaling.md) | Multi-node deployment — gossip vs Redis |
 | [Frontend](docs/frontend.md) | Vite + TypeScript + Tailwind integration |
 | [CLI Reference](docs/cli.md) | All `oni` commands |
 | [Testing](docs/testing.md) | HTTP test helpers, assertions |
@@ -355,27 +439,34 @@ Follow this repo for updates.
 
 ## Status
 
-OniWorks v1.1 — all core features stable.
+**1.0 release candidate.** The framework has been through two full audit-and-hardening
+passes (security defaults, data-layer correctness, concurrency under load, hot-path
+performance) — every fix locked in with a regression test. 29 test packages, a live-Postgres
+integration suite, a two-node realtime integration test, and CI running the race detector,
+a perf-regression gate, a stress smoke, and a coverage ratchet.
 
-- [x] Core HTTP layer + router
-- [x] Query builder + NULL-safe scanner + eager loading
-- [x] Pagination + soft deletes
-- [x] Request validation binding (`c.Validate()`)
-- [x] Auth (JWT + sessions + CSRF + RBAC)
-- [x] Oni Socket (WebSocket realtime)
-- [x] Oni Memory (distributed KV + pub/sub)
-- [x] Queue + scheduler
+- [x] Core HTTP layer + radix-tree router (zero-alloc dispatch)
+- [x] Query builder — NULL-safe scanner, eager loading, upsert, aggregates, chunking, cursor pagination
+- [x] Pagination + full soft-delete lifecycle (`OnlyTrashed`, `Restore`)
+- [x] Request validation (`c.Validate()`, nested structs, custom messages)
+- [x] Auth (JWT + sessions + CSRF + RBAC) — hardened, session rotation on login/logout
+- [x] Oni Socket (WebSocket realtime) — cross-node broadcast + presence, verified by integration test
+- [x] Oni Memory (distributed KV + pub/sub) — authenticated gossip or Redis sync
+- [x] Queue (at-least-once, memory + Redis) + scheduler
+- [x] Sessions (memory + Redis drivers)
 - [x] Mail + storage (local + S3)
-- [x] CLI generator (`oni make:*`)
-- [x] Admin panel
-- [x] Vite + TypeScript + Tailwind v4
-- [x] Stress test suite
-- [ ] Documentation site (coming soon)
+- [x] CLI generator (`oni make:*`) + working scaffold loop
+- [x] Admin panel (fail-closed auth, CSRF)
+- [x] Vite + TypeScript + Tailwind v4 + typed API client generation
+- [x] TS realtime client (`@oniworks/socket`)
+- [x] Stress suite + CI gates
+- [ ] `v1.0.0` tag + hosted documentation site (oniworks.dev)
 - [ ] OniMail package (coming soon)
-- [ ] OAuth / social login (v1.3)
-- [ ] Image processing (v1.4)
+- [ ] OAuth / social login, 2FA, image processing (post-1.0)
 
-See [ROADMAP.md](ROADMAP.md) for the full prioritised backlog.
+See [ROADMAP.md](ROADMAP.md) for the milestone history and [CHANGELOG.md](CHANGELOG.md)
+for the full list of changes — including **breaking changes** if you're upgrading from
+an earlier checkout.
 
 ---
 
