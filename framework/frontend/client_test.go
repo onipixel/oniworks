@@ -232,11 +232,14 @@ func TestGenerateClientTSCStrict(t *testing.T) {
 	if err != nil {
 		t.Skip("tsc not found on PATH; skipping strict compile check")
 	}
+	// moduleResolution "bundler" is accepted by TypeScript 5.0+ and, unlike
+	// "node" (node10), is not deprecated in TypeScript 6 — CI runs a newer tsc
+	// than most dev machines.
 	cmd := exec.Command(tsc,
 		"--noEmit", "--strict",
 		"--target", "es2020",
 		"--module", "esnext",
-		"--moduleResolution", "node",
+		"--moduleResolution", "bundler",
 		"api.generated.ts",
 	)
 	cmd.Dir = dir

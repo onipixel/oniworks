@@ -103,7 +103,12 @@ func TestScaffoldedAppBuilds(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command("go", args...)
 		cmd.Dir = appDir
-		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off")
+		// -mod=mod lets the build add missing requirements to the scaffolded
+		// go.mod. GOPROXY is inherited (not forced off): resolving the module
+		// graph of a *separate* main module needs go.mod files of transitive
+		// deps (e.g. testify via pgpassfile) that a cold CI module cache does
+		// not have, so hermetic mode only ever worked on warm dev machines.
+		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("go %v failed: %v\n%s", args, err, out)
 		}
