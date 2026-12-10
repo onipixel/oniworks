@@ -108,6 +108,11 @@ Limits to respect:
 - After the leader dies, a call that was forwarded to it waits out its context
   deadline before the caller can retry on the new leader; keep lease TTLs
   comfortably above your call timeouts.
+- Clocks: lease and visibility timeouts are durations timed by the leader, so
+  nodes whose clocks disagree stay safe. A queued job's availability time is
+  compared with the popping node's clock, though: a job pushed by a node
+  whose clock is ahead waits that much longer on the others. Keep nodes on
+  NTP.
 - Gossip is eventually consistent: reads on a node can lag a write elsewhere
   by the network delay.
 - Delete tombstones live 24 hours (or until the deleted key's own TTL, if

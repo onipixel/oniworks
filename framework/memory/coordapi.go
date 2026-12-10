@@ -223,8 +223,8 @@ func (l *localCoord) expireLoop() {
 		select {
 		case <-l.stop:
 			return
-		case now := <-t.C:
-			for _, c := range l.sm.expired(now) {
+		case <-t.C:
+			for _, c := range l.sm.expired(coordNow()) {
 				if data, err := encodeCmd(c); err == nil {
 					_, _ = l.Propose(context.Background(), data)
 				}
@@ -269,7 +269,7 @@ func (s *Store) QueuePush(ctx context.Context, queue, id string, data []byte, at
 // (QueueAck, QueueRelease, QueueDead) within vis, the job becomes available
 // again with its attempt count kept.
 func (s *Store) QueuePop(ctx context.Context, queue string, vis time.Duration) (*QueueJob, error) {
-	now := time.Now()
+	now := coordNow()
 	if !s.csm.queueReady(queue, now) {
 		return nil, nil // nothing locally visible: skip a consensus round
 	}

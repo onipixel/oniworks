@@ -47,6 +47,11 @@ jobs:
       - name: PostgreSQL integration tests
         run: go test ./framework/database/ ./framework/migrations/ ./framework/admin/ -run 'Integration|MigrateBatch' -v
 
+      - name: Oni Memory chaos test (3 real processes, kills and partitions)
+        env:
+          ONIWORKS_CHAOS: "1"
+        run: go test -race ./framework/memory/ -run '^TestChaosCluster$' -v
+
       - name: Performance regression gate
         env:
           ONIWORKS_PERF_GATE: "1"

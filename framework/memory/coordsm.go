@@ -157,7 +157,7 @@ func (sm *coordSM) applyQueue(index uint64, c coordCmd) coordResult {
 		it.Token, it.Vis = index, c.Vis
 		q.Inflight[it.ID] = it
 		// Keyed by the chosen job: a pop command carries no ID.
-		sm.qdue[[2]string{c.Key, it.ID}] = deadline{at: time.Now().Add(c.Vis), armed: index}
+		sm.qdue[[2]string{c.Key, it.ID}] = deadline{at: coordNow().Add(c.Vis), armed: index}
 		cp := it
 		return coordResult{OK: true, Item: &cp}
 	}
@@ -246,7 +246,7 @@ func (sm *coordSM) apply(index uint64, data []byte) any {
 func (sm *coordSM) set(key string, e coordEntry) {
 	sm.data[key] = e
 	if e.TTL > 0 {
-		sm.due[key] = deadline{at: time.Now().Add(e.TTL), armed: e.Armed}
+		sm.due[key] = deadline{at: coordNow().Add(e.TTL), armed: e.Armed}
 	} else {
 		delete(sm.due, key)
 	}
@@ -309,7 +309,7 @@ func (sm *coordSM) restore(data []byte) {
 	for k, e := range snap.Data {
 		sm.set(k, e)
 	}
-	now := time.Now()
+	now := coordNow()
 	for name, q := range snap.Queues {
 		if q.Inflight == nil {
 			q.Inflight = map[string]qItem{}

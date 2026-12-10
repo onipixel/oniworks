@@ -29,6 +29,20 @@ go test ./framework/migrations/ -run MigrateBatch -v
 
 Use a disposable database; the tests `DROP`/`CREATE` their own tables.
 
+### Oni Memory chaos test
+
+Three real node processes run locks, CAS and the queue while the test kills
+and partitions them, then checks what they recorded. It takes about a minute
+and is **skipped** unless `ONIWORKS_CHAOS` is set:
+
+```bash
+ONIWORKS_CHAOS=1 go test ./framework/memory/ -run TestChaosCluster -v
+```
+
+`ONIWORKS_CHAOS_SEED=<n>` replays a fault schedule (the seed is logged; timing
+still varies between runs) and `ONIWORKS_CHAOS_ROUNDS=<n>` sets how many faults
+are injected (default 8).
+
 ## Project Structure
 
 - `framework/` — Core framework packages

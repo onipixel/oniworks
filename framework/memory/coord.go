@@ -95,6 +95,10 @@ type reqID [24]byte
 
 const defaultCoordTick = 100 * time.Millisecond
 
+// coordNow is the clock behind lease, visibility and queue-availability
+// deadlines. Tests replace it to give a node a skewed clock.
+var coordNow = time.Now
+
 func raftID(nodeID string) uint64 {
 	h := fnv.New64a()
 	h.Write([]byte(nodeID))
@@ -567,7 +571,7 @@ func (c *coordinator) proposeExpiries() {
 	if !ok || !c.r.IsLeader() {
 		return
 	}
-	now := time.Now()
+	now := coordNow()
 	for _, cmd := range sm.expired(now) {
 		key := fmt.Sprintf("%s\x00%d", cmd.Key, cmd.Token) // per arming
 		if at, ok := c.expiring[key]; ok && now.Sub(at) < time.Second {

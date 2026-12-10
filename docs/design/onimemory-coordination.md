@@ -10,7 +10,9 @@ expiry proposed just before a renew can't free the renewed lease; CAS never
 overwrites a held lock. Added later: an Oni Memory queue driver on the same
 log; append batches bounded by bytes (1 MiB) as well as count; commands
 capped at 4 MiB (`ErrTooLarge`); snapshot messages over 4 MiB sent in chunks
-(reassembled up to 1 GiB). Remaining: the step-5 chaos test on real processes.
+(reassembled up to 1 GiB); the step-5 chaos test on real processes
+(`TestChaosCluster`, run in CI), without Docker and without clock skew, see
+§11.
 
 Step 3 of the "Oni Memory replaces Redis" plan ·
 Depends on: gossip transport, cluster counters, catch-up (all on `main`).
@@ -238,7 +240,17 @@ All dependency-free (no porcupine; the checkers are ours).
 - **Real cluster:** 3 stores on loopback, kill the leader mid-lock, partition
   via a test hook in the transport.
 - **Chaos (step 5):** 3 processes in Docker with `tc`/iptables partitions and
-  clock skew; gates the merge.
+  clock skew; gates the merge. *As built* (`framework/memory/chaos_test.go`,
+  `ONIWORKS_CHAOS=1`): 3 node processes on loopback, killed without a clean
+  shutdown and partitioned through a TCP proxy on every link (reset, silent
+  drop, one-way, slow). Every node runs on its own skewed clock (up to 3 s
+  either way, new at each restart). Each process logs what it did; the
+  harness then checks fencing tokens (unique, in real-time order), no two
+  lock holders at once, no stale counter reads, no lost or phantom CAS
+  increments, every node agreeing at the end, and every pushed job run at
+  least once. No Docker, so it runs anywhere `go test` does (containers
+  share the host's clock, so they would not have given skew either). Not
+  covered: clocks running fast or slow, and packet loss below TCP.
 
 ## 12. Plan
 
