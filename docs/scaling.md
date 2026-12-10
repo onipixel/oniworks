@@ -13,6 +13,7 @@ the two supported topologies and what changes in each subsystem.
 | Sessions | `drivers.NewMemoryStore()` + sticky LB | sticky LB required | `drivers.NewRedis(url)` — no stickiness needed |
 | Queue | `drivers.NewMemory()` (per-node) | — | `drivers.NewRedis(url)` — shared, at-least-once |
 | Rate limiting | per-node windows | per-node windows | per-node windows (shared limiter is a roadmap item) |
+| Scheduler | runs every job | run it on one node only | one node, or `WithLock` (SET NX PX) |
 
 Gossip suits small clusters (2–5 nodes) with no extra infrastructure. Redis
 suits anything larger, mixed platforms, or when you already run Redis.
@@ -74,7 +75,16 @@ qdriver, _ := queuedrivers.NewRedis(os.Getenv("REDIS_URL"))
 - The **Redis queue driver** gives all nodes one shared queue with
   at-least-once delivery: `Pop` reserves into a processing set, `Ack` clears
   it, and a reaper requeues work abandoned by a crashed worker after its
-  visibility timeout.
+  visibility timeout. Attempts are counted in Redis at `Pop`, so a job that
+  keeps crashing its worker is dead-lettered after `MaxAttempts`.
+- The **scheduler** runs every job in every process that calls `Start`. Run it
+  on one node, or give it a shared lock so each tick runs once cluster-wide:
+
+```go
+sched.WithLock(func(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+    return rdb.SetNX(ctx, "oni:sched:"+key, 1, ttl).Result() // SET NX PX
+})
+```
 
 ## Client behavior across nodes
 

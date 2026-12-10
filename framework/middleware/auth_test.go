@@ -225,3 +225,45 @@ func TestAuthNegotiatesOnAcceptHeader(t *testing.T) {
 		t.Fatalf("redirect Location = %q, want /login", loc)
 	}
 }
+
+// TestLoginSticksAcrossRequests is the "login doesn't stick" regression: the
+// rotated session cookie must be set before the handler writes its (unbuffered)
+// response, so the next request carrying it is still authenticated.
+func TestLoginSticksAcrossRequests(t *testing.T) {
+	_, mgr, guard := authFixture(t)
+
+	login := SessionMiddleware(mgr)(func(c *onihttp.Context) error {
+		sess := CurrentSession(c)
+		if err := sess.Regenerate(c.Ctx()); err != nil {
+			return err
+		}
+		sess.Set("_auth_user_id", int64(7))
+		return c.JSON(200, nil)
+	})
+	rr := httptest.NewRecorder() // snapshots headers at WriteHeader, like a real conn
+	if err := login(onihttp.NewContext(rr, httptest.NewRequest("POST", "/login", nil), nil)); err != nil {
+		t.Fatal(err)
+	}
+	var cookie *http.Cookie
+	for _, ck := range rr.Result().Cookies() {
+		if ck.Name == "oni_session" {
+			cookie = ck // last one wins, as in a browser
+		}
+	}
+	if cookie == nil {
+		t.Fatal("login response set no session cookie")
+	}
+
+	req := httptest.NewRequest("GET", "/me", nil)
+	req.AddCookie(cookie)
+	rr2 := httptest.NewRecorder()
+	protected := SessionMiddleware(mgr)(Auth(guard, mgr)(func(c *onihttp.Context) error {
+		return c.JSON(200, nil)
+	}))
+	if err := protected(onihttp.NewContext(rr2, req, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if rr2.Code != 200 {
+		t.Fatalf("second request got %d, want 200 (session lost after login)", rr2.Code)
+	}
+}

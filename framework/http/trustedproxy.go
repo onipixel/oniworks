@@ -8,7 +8,7 @@ import (
 )
 
 // proxyConfig holds the set of trusted upstream proxies. Forwarding headers
-// (X-Forwarded-For / X-Real-IP) are only honored when the direct peer matches.
+// (X-Forwarded-For) are only honored when the direct peer matches.
 type proxyConfig struct {
 	nets     []*net.IPNet
 	trustAll bool
@@ -19,7 +19,7 @@ type proxyConfig struct {
 var trustedProxyConfig atomic.Pointer[proxyConfig]
 
 // SetTrustedProxies configures which upstream proxy addresses are allowed to
-// set X-Forwarded-For / X-Real-IP. Accepts individual IPs ("10.0.0.1") or CIDR
+// set X-Forwarded-For. Accepts individual IPs ("10.0.0.1") or CIDR
 // ranges ("10.0.0.0/8"). Pass the single value "*" to trust all proxies — only
 // safe when the app is never directly reachable by clients.
 //

@@ -131,6 +131,32 @@ test("deduplicates replayed events by id (at-least-once resume)", () => {
   assert.deepEqual(got, [1, 2, 3], "duplicates must be dropped, new events delivered");
 });
 
+test("delivers events whose ids arrive out of order", () => {
+  const s = newSocket();
+  const ws = MockWebSocket.last;
+  ws._open();
+  const got = [];
+  s.channel("c").on("e", (ev) => got.push(ev.payload.n));
+
+  // Concurrent broadcasts / other nodes' events: lower ids can arrive later.
+  ws._emit({ type: "e", channel: "c", payload: { n: 2 }, id: "002" });
+  ws._emit({ type: "e", channel: "c", payload: { n: 1 }, id: "001" });
+  ws._emit({ type: "e", channel: "c", payload: { n: 1 }, id: "001" }); // dup
+  assert.deepEqual(got, [2, 1], "out-of-order events delivered, duplicates dropped");
+});
+
+test("seen-id window is bounded", () => {
+  const s = newSocket();
+  const ws = MockWebSocket.last;
+  ws._open();
+  let calls = 0;
+  s.channel("c").on("e", () => calls++);
+  for (let i = 0; i < 257; i++) ws._emit({ type: "e", channel: "c", id: `id-${i}` });
+  ws._emit({ type: "e", channel: "c", id: "id-0" }); // evicted → no longer deduped
+  ws._emit({ type: "e", channel: "c", id: "id-256" }); // still remembered
+  assert.equal(calls, 258);
+});
+
 test("leave unsubscribes and stops delivery", () => {
   const s = newSocket();
   const ws = MockWebSocket.last;

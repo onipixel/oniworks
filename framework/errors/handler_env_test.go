@@ -2,6 +2,8 @@ package errors
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -46,5 +48,25 @@ func TestHandlerForEnvDevShowsDetail(t *testing.T) {
 		if !strings.Contains(rr.Body.String(), "secret internal detail") {
 			t.Fatalf("env %q should expose detail in debug mode, got: %s", env, rr.Body.String())
 		}
+	}
+}
+
+// TestHandlerValidationAndCommitted verifies the production handler answers a
+// ValidationError with the router's 422 shape (not a 500), and never writes a
+// second body onto an already-committed response.
+func TestHandlerValidationAndCommitted(t *testing.T) {
+	rr := httptest.NewRecorder()
+	c := onihttp.NewContext(rr, httptest.NewRequest("POST", "/", nil), nil)
+	Handler(false)(c, fmt.Errorf("bind: %w", &onihttp.ValidationError{}))
+	if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rr.Body.String(), "validation failed") {
+		t.Fatalf("got %d %q, want 422 validation failed", rr.Code, rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	c = onihttp.NewContext(rr, httptest.NewRequest("GET", "/", nil), nil)
+	_ = c.String(http.StatusOK, "partial")
+	Handler(false)(c, errors.New("late failure"))
+	if rr.Body.String() != "partial" {
+		t.Fatalf("handler wrote onto a committed response: %q", rr.Body.String())
 	}
 }

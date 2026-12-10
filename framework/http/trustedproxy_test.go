@@ -80,3 +80,15 @@ func TestSetTrustedProxiesInvalid(t *testing.T) {
 		t.Fatal("expected error for invalid CIDR")
 	}
 }
+
+// TestIPIgnoresClientPrependedForwardedFor is the spoofing-behind-proxy
+// regression: the leftmost X-Forwarded-For entry is client-controlled, so the
+// client is the rightmost hop not added by a trusted proxy. X-Real-IP is ignored.
+func TestIPIgnoresClientPrependedForwardedFor(t *testing.T) {
+	t.Cleanup(func() { trustedProxyConfig.Store(nil) })
+	_ = SetTrustedProxies("10.0.0.0/8")
+	r := reqWithForwarded("10.0.0.5:5555", "6.6.6.6, 203.0.113.7", "6.6.6.6")
+	if got := r.IP(); got != "203.0.113.7" {
+		t.Fatalf("got %q, want 203.0.113.7 (rightmost untrusted hop)", got)
+	}
+}

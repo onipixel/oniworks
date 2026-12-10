@@ -132,12 +132,13 @@ func NewContext(w http.ResponseWriter, r *http.Request, params map[string]string
 func (c *Context) Ctx() context.Context { return c.ctx }
 
 // WithContext returns a shallow copy of the Context with a new context.Context.
-// The copy shares the underlying store and lock with the original but is never
-// returned to the pool, so it is safe to carry beyond the request lifecycle.
+// The copy shares the underlying store, Request and Response with the original,
+// so BOTH are excluded from the pool (the original too, or its recycled state
+// would leak into a later request) — safe to carry beyond the request lifecycle.
 func (c *Context) WithContext(ctx context.Context) *Context {
+	c.pooled = false
 	clone := *c
 	clone.ctx = ctx
-	clone.pooled = false
 	return &clone
 }
 

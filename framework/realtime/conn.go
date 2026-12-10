@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,7 +21,8 @@ const (
 	sendBufSize    = 256        // buffered send channel capacity
 )
 
-// connCounter generates unique numeric connection IDs.
+// connCounter numbers connections within this process; IDs are prefixed with
+// the hub ID because presence keys are cluster-shared.
 var connCounter uint64
 
 // Conn represents a single WebSocket connection to a client.
@@ -60,7 +62,7 @@ func newConn(ws *websocket.Conn, hub *Hub, userID int64, lastEventID string) *Co
 	ctx, cancel := context.WithCancel(context.Background())
 	n := atomic.AddUint64(&connCounter, 1)
 	return &Conn{
-		id:          fmt.Sprintf("conn-%x", n),
+		id:          hub.id + "-" + strconv.FormatUint(n, 16),
 		ws:          ws,
 		hub:         hub,
 		send:        make(chan []byte, sendBufSize),

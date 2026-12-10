@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	onihttp "github.com/onipixel/oniworks/framework/http"
+	"github.com/onipixel/oniworks/framework/routing"
 )
 
 func runCompress(t *testing.T, acceptGzip bool, h onihttp.HandlerFunc) *httptest.ResponseRecorder {
@@ -199,3 +200,28 @@ var (
 	_ http.Flusher  = (*gzipWriter)(nil) // gzipWriter must remain a Flusher
 	_ http.Hijacker = (*gzipWriter)(nil) // and a Hijacker (WebSocket upgrades)
 )
+
+// TestCompressErrorResponseThroughRouter is the empty-error-body regression:
+// a handler error under Compress must reach the client intact (uncompressed,
+// no Content-Encoding) when the router's error handler writes it.
+func TestCompressErrorResponseThroughRouter(t *testing.T) {
+	r := routing.New()
+	r.Use(Compress())
+	r.Get("/", func(c *onihttp.Context) error {
+		return onihttp.NewHTTPError(http.StatusBadRequest, "bad thing")
+	})
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	r.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rr.Code)
+	}
+	if ce := rr.Header().Get("Content-Encoding"); ce != "" {
+		t.Fatalf("Content-Encoding = %q, want none for the error response", ce)
+	}
+	if !strings.Contains(rr.Body.String(), "bad thing") {
+		t.Fatalf("body = %q, want the error message", rr.Body.String())
+	}
+}

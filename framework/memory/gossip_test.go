@@ -41,9 +41,9 @@ func TestGossipHandshakeMatch(t *testing.T) {
 	cli := newTestTransport("shared-secret")
 
 	srvErr := make(chan error, 1)
-	go func() { srvErr <- srv.handshake(<-serverCh) }()
+	go func() { srvErr <- srv.handshake(<-serverCh, false) }()
 
-	if err := cli.handshake(client); err != nil {
+	if err := cli.handshake(client, true); err != nil {
 		t.Fatalf("client handshake: %v", err)
 	}
 	if err := <-srvErr; err != nil {
@@ -59,11 +59,13 @@ func TestGossipHandshakeRejectsWrongSecret(t *testing.T) {
 	cli := newTestTransport("wrong-secret")
 
 	srvErr := make(chan error, 1)
-	go func() { srvErr <- srv.handshake(<-serverCh) }()
+	go func() { srvErr <- srv.handshake(<-serverCh, false) }()
 
-	cliErr := cli.handshake(client)
-	if cliErr == nil && <-srvErr == nil {
-		t.Fatal("expected handshake to reject mismatched secret on at least one side")
+	if err := cli.handshake(client, true); err == nil {
+		t.Fatal("client accepted a server with the wrong secret")
+	}
+	if err := <-srvErr; err == nil {
+		t.Fatal("server accepted a client with the wrong secret")
 	}
 }
 
@@ -71,8 +73,36 @@ func TestGossipHandshakeRejectsWrongSecret(t *testing.T) {
 // (backwards-compatible single-trusted-network mode).
 func TestGossipNoSecretSkipsHandshake(t *testing.T) {
 	g := newTestTransport("")
-	if err := g.handshake(nil); err != nil {
+	if err := g.handshake(nil, false); err != nil {
 		t.Fatalf("expected no-op handshake with empty secret, got %v", err)
+	}
+}
+
+// TestGossipHandshakeNeverSendsSecret: a raw client that connects and just
+// reads must never see the secret bytes (the old handshake sent it first).
+func TestGossipHandshakeNeverSendsSecret(t *testing.T) {
+	client, serverCh := dialPair(t)
+	secret := "super-secret-cluster-key"
+	srv := newTestTransport(secret)
+	srvErr := make(chan error, 1)
+	go func() { srvErr <- srv.handshake(<-serverCh, false) }()
+
+	// Echo the server's nonce back and send a garbage MAC, capturing all it sends.
+	var got []byte
+	nonce, err := readFrame(client, 32)
+	if err != nil {
+		t.Fatalf("read nonce: %v", err)
+	}
+	got = append(got, nonce...)
+	_ = writeFrame(client, nonce)
+	mac, _ := readFrame(client, 64)
+	got = append(got, mac...)
+	_ = writeFrame(client, make([]byte, 32))
+	if err := <-srvErr; err == nil {
+		t.Fatal("server accepted a client that does not know the secret")
+	}
+	if bytes.Contains(got, []byte(secret)) {
+		t.Fatal("handshake leaked the secret on the wire")
 	}
 }
 

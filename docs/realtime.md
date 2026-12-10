@@ -58,6 +58,10 @@ hub.Broadcast("chat.room1", map[string]any{
     "message": "Hello everyone!",
 })
 
+// Clients receive this as {"type":"broadcast","channel":"chat.room1",...}:
+//   socket.channel("chat.room1").on("broadcast", e => ...)
+// Use hub.BroadcastEvent to send an Event with your own Type instead.
+
 // Push to a specific connection
 hub.Push(connID, &realtime.Event{
     Type:    "notification",
@@ -113,7 +117,7 @@ When Oni Memory is wired in, broadcasts automatically propagate to all nodes:
 
 ```
 Node A: hub.Broadcast("chat.room1", msg)
-    → writes to Oni Memory pub/sub: "oni:broadcast:chat.room1"
+    → writes to Oni Memory pub/sub: "oni.broadcast.chat.room1"
     → Node B receives via Memory subscription
     → Node B pushes to its local connections subscribed to "chat.room1"
 ```
@@ -126,7 +130,8 @@ No extra configuration needed.
 const ws = new WebSocket('wss://example.com/ws?token=YOUR_TOKEN');
 
 ws.onopen = () => {
-    // Subscribe to a room
+    // Subscribe to a room, then send a message to it
+    ws.send(JSON.stringify({ type: 'oni:subscribe', channel: 'chat.room1' }));
     ws.send(JSON.stringify({
         type: 'message',
         channel: 'chat.room1',

@@ -5,8 +5,9 @@
  * a WebSocket implementation is provided via options.WebSocket.
  *
  *   const socket = new OniSocket("/ws", { token: jwt })
+ *   // Server hub.Broadcast(...) events arrive with type "broadcast".
  *   socket.channel("chat.general")
- *     .on("chat.message", (e) => appendMessage(e.payload))
+ *     .on("broadcast", (e) => appendMessage(e.payload))
  *   socket.channel("chat.general").send("chat.message", { text: "hey!" })
  *
  * Features: channel subscribe/unsubscribe, typed event listeners, auto-reconnect
@@ -142,6 +143,10 @@ export class OniSocket {
   private opts: Required<Omit<OniSocketOptions, "token" | "WebSocket" | "onOpen" | "onClose" | "onError" | "onStateChange">> &
     OniSocketOptions;
   private lastEventID = "";
+  // Last 256 event IDs, for duplicate suppression on resume.
+  private seen = new Set<string>();
+  private seenRing: string[] = [];
+  private seenPos = 0;
   private reconnectAttempts = 0;
   private heartbeat: any = null;
   private closedByUser = false;
@@ -223,11 +228,16 @@ export class OniSocket {
     }
 
     // Resume delivery is at-least-once: after a reconnect the server may replay
-    // events we've already processed. Server event IDs are monotonic, fixed-width
-    // strings, so anything not strictly greater than the last one we saw is a
-    // duplicate and is dropped. (System frames carry no id and are unaffected.)
+    // events we've already processed, so drop IDs seen recently. IDs are not a
+    // reliable order (concurrent broadcasts and other nodes' events arrive out
+    // of order), so no "<= last" check. (System frames carry no id.)
     if (e.id) {
-      if (e.id <= this.lastEventID) return;
+      if (this.seen.has(e.id)) return;
+      const old = this.seenRing[this.seenPos];
+      if (old !== undefined) this.seen.delete(old);
+      this.seenRing[this.seenPos] = e.id;
+      this.seenPos = (this.seenPos + 1) % 256;
+      this.seen.add(e.id);
       this.lastEventID = e.id;
     }
 

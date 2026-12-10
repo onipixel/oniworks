@@ -39,6 +39,21 @@ func HandlerForEnv(env string) func(*onihttp.Context, error) {
 // never enable it in production. Consider HandlerForEnv to wire this safely.
 func Handler(debugMode bool) func(*onihttp.Context, error) {
 	return func(c *onihttp.Context, err error) {
+		// Never write to an already-committed response — doing so appends a
+		// second body to whatever the handler already sent.
+		if c.Response.Committed() {
+			return
+		}
+
+		var verr *onihttp.ValidationError
+		if stderrors.As(err, &verr) {
+			_ = c.JSON(http.StatusUnprocessableEntity, onihttp.Map{
+				"message": "validation failed",
+				"errors":  verr.Fields,
+			})
+			return
+		}
+
 		// Walk the chain looking for an HTTPError. errors.As also descends
 		// into Go 1.20 multi-errors (Unwrap() []error, e.g. errors.Join),
 		// which a manual single-Unwrap loop would miss.

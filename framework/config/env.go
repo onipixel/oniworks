@@ -61,36 +61,40 @@ func parseLine(line string) (key, value string, err error) {
 		return "", "", fmt.Errorf("invalid line %q: missing '='", line)
 	}
 	key = strings.TrimSpace(line[:idx])
-	value = strings.TrimSpace(line[idx+1:])
+	raw := line[idx+1:]
+	value = strings.TrimSpace(raw)
 
-	// Determine whether the value is quoted (BEFORE stripping anything). A '#'
-	// only starts an inline comment for UNQUOTED values; inside quotes it is
-	// literal (so DB_PASSWORD="abc#def" keeps the "#def").
-	quote := byte(0)
-	if len(value) >= 2 {
-		if (value[0] == '"' && value[len(value)-1] == '"') ||
-			(value[0] == '\'' && value[len(value)-1] == '\'') {
-			quote = value[0]
+	// Quoted: the value runs to the matching closing quote ('#' inside is
+	// literal); anything after it, such as an inline comment, is ignored.
+	if len(value) > 0 && (value[0] == '"' || value[0] == '\'') {
+		quote := value[0]
+		for i := 1; i < len(value); i++ {
+			if quote == '"' && value[i] == '\\' {
+				i++ // skip the escaped character
+				continue
+			}
+			if value[i] != quote {
+				continue
+			}
+			value = value[1:i]
+			// Escape processing applies ONLY to double-quoted values. Single-quoted
+			// values are literal (a backslash-n stays two characters).
+			if quote == '"' {
+				value = strings.ReplaceAll(value, `\n`, "\n")
+				value = strings.ReplaceAll(value, `\t`, "\t")
+			}
+			return key, value, nil
+		}
+		// No closing quote: fall through and treat the value as unquoted.
+	}
+
+	// Unquoted: '#' starts a comment only after whitespace, so
+	// DB_PASSWORD=Sup3r#Secret keeps its '#'.
+	for i := 1; i < len(raw); i++ {
+		if raw[i] == '#' && (raw[i-1] == ' ' || raw[i-1] == '\t') {
+			raw = raw[:i]
+			break
 		}
 	}
-
-	if quote == 0 {
-		// Unquoted: strip an inline comment first, then trim.
-		if ci := strings.IndexByte(value, '#'); ci >= 0 {
-			value = strings.TrimSpace(value[:ci])
-		}
-		return key, value, nil
-	}
-
-	// Quoted: strip the surrounding quotes.
-	value = value[1 : len(value)-1]
-
-	// Escape processing applies ONLY to double-quoted values. Single-quoted
-	// values are literal (a backslash-n stays two characters).
-	if quote == '"' {
-		value = strings.ReplaceAll(value, `\n`, "\n")
-		value = strings.ReplaceAll(value, `\t`, "\t")
-	}
-
-	return key, value, nil
+	return key, strings.TrimSpace(raw), nil
 }

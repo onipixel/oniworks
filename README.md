@@ -110,7 +110,7 @@ r.Get("/ws", hub.Handler())
 // Client (TypeScript) — npm install @oniworks/socket  (see client/)
 import { OniSocket } from "@oniworks/socket"
 const socket = new OniSocket("/ws")
-socket.channel("chat.general").on("chat.message", (e) => appendMessage(e.payload))
+socket.channel("chat.general").on("broadcast", (e) => appendMessage(e.payload))
 socket.channel("chat.general").send("chat.message", { text: "hey!" })
 ```
 

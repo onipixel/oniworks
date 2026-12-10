@@ -13,9 +13,10 @@ import { OniSocket } from "@oniworks/socket";
 
 const socket = new OniSocket("/ws", { token: jwt });
 
-// Subscribe and listen
+// Subscribe and listen. Server hub.Broadcast(...) events arrive with type
+// "broadcast"; hub.BroadcastEvent(...) keeps the Event's own Type.
 socket.channel("chat.general")
-  .on("chat.message", (e) => appendMessage(e.payload));
+  .on("broadcast", (e) => appendMessage(e.payload));
 
 // Send
 socket.channel("chat.general").send("chat.message", { text: "hey!" });

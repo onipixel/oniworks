@@ -385,7 +385,9 @@ func (h *Hub) publishBroadcast(channel string, e *Event) {
 	if err != nil {
 		return
 	}
-	h.mem.Publish(broadcastTopicPrefix+channel, env)
+	// string, not []byte: the Redis transport JSON-encodes payloads and would
+	// turn []byte into a base64 string the receiver cannot decode.
+	h.mem.Publish(broadcastTopicPrefix+channel, string(env))
 }
 
 // Push sends an event directly to a specific connection by ID.

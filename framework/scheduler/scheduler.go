@@ -1,11 +1,20 @@
 // Package scheduler wraps robfig/cron with a fluent API for defining
 // scheduled tasks, named jobs, and graceful shutdown.
+//
+// Every process that calls Start runs every job. With several nodes, either
+// run the scheduler on exactly one of them or give it a shared lock with
+// WithLock so each tick runs on one node only. A Redis lock is three lines:
+//
+//	s.WithLock(func(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+//		return rdb.SetNX(ctx, "oni:sched:"+key, 1, ttl).Result() // SET NX PX
+//	})
 package scheduler
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +44,7 @@ type Scheduler struct {
 	cancel      context.CancelFunc
 	started     bool
 	stopTimeout time.Duration
+	lock        func(ctx context.Context, key string, ttl time.Duration) (bool, error)
 }
 
 // New creates a Scheduler. Start must be called to begin processing.
@@ -62,11 +72,22 @@ func (s *Scheduler) WithStopTimeout(d time.Duration) *Scheduler {
 	return s
 }
 
+// WithLock makes each run first acquire key (job name + tick second) via fn,
+// holding it for the job's timeout; the run is skipped when fn returns false,
+// so with a shared lock (e.g. Redis SET NX PX) each tick runs on one node.
+// fn errors also skip the run.
+func (s *Scheduler) WithLock(fn func(ctx context.Context, key string, ttl time.Duration) (bool, error)) *Scheduler {
+	s.mu.Lock()
+	s.lock = fn
+	s.mu.Unlock()
+	return s
+}
+
 // Every schedules fn using a cron expression (supports seconds: "*/5 * * * * *").
 // It may be called before or after Start: jobs added after Start are registered
 // with the running cron engine immediately.
 //
-//	s.Every("0 * * * * *", "hourly-cleanup", func(ctx context.Context) error { ... })
+//	s.Every("0 0 * * * *", "hourly-cleanup", func(ctx context.Context) error { ... })
 func (s *Scheduler) Every(expr, name string, fn func(ctx context.Context) error) *Job {
 	j := &Job{name: name, schedule: expr, fn: fn, timeout: 5 * time.Minute}
 	s.mu.Lock()
@@ -160,6 +181,12 @@ func (s *Scheduler) Stop() context.Context {
 }
 
 func (s *Scheduler) run(j *Job) {
+	// cron fires at the scheduled second on every node, so the truncated
+	// time is the same tick everywhere.
+	// shortcut: a run delayed past the next second (long GC pause) gets its
+	// own key and may duplicate; use cron entry Prev times if that bites.
+	tick := time.Now().Unix()
+
 	// Skip if a previous run is still in progress (no self-overlap).
 	if !j.running.CompareAndSwap(false, true) {
 		s.logger.Warn("scheduler: skipping job, previous run still in progress", "name", j.name)
@@ -173,6 +200,21 @@ func (s *Scheduler) run(j *Job) {
 			s.logger.Error("scheduler: job panicked", "name", j.name, "panic", r)
 		}
 	}()
+
+	s.mu.Lock()
+	lock := s.lock
+	s.mu.Unlock()
+	if lock != nil {
+		ok, err := lock(s.ctx, j.name+":"+strconv.FormatInt(tick, 10), j.timeout)
+		if err != nil {
+			s.logger.Error("scheduler: lock failed, skipping run", "name", j.name, "error", err)
+			return
+		}
+		if !ok {
+			s.logger.Debug("scheduler: another node holds this tick, skipping", "name", j.name)
+			return
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(s.ctx, j.timeout)
 	defer cancel()

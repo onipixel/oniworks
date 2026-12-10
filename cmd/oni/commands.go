@@ -1,9 +1,7 @@
 package main
 
 import (
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +13,8 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/onipixel/oniworks/framework/config"
+	"github.com/onipixel/oniworks/framework/secrets"
 	"github.com/onipixel/oniworks/stubs"
 	"github.com/spf13/cobra"
 )
@@ -170,15 +170,22 @@ var keyGenerateCmd = &cobra.Command{
 	Use:   "key:generate",
 	Short: "Generate and set a new APP_KEY",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		key, err := generateKey(32)
+		key, err := secrets.GenerateKey()
 		if err != nil {
 			return err
 		}
+		force, _ := cmd.Flags().GetBool("force")
+		if err := updateEnvKey(".env", "APP_KEY", key, force); err != nil {
+			return err
+		}
 		fmt.Printf("APP_KEY=%s\n", key)
-		updateEnvKey(".env", "APP_KEY", key)
 		fmt.Println("APP_KEY updated in .env")
 		return nil
 	},
+}
+
+func init() {
+	keyGenerateCmd.Flags().Bool("force", false, "replace an existing APP_KEY (data encrypted with the old key becomes unreadable)")
 }
 
 // ─────────────────────────── admin:install ────────────────────────
@@ -392,16 +399,18 @@ var dbCreateCmd = &cobra.Command{
 	Use:   "db:create",
 	Short: "Create the application database",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		env := readDotEnv()
-		driver := getEnv(env, "DB_DRIVER", "postgres")
-		name := getEnv(env, "DB_NAME", "")
+		if err := config.LoadEnv(".env"); err != nil {
+			return err
+		}
+		driver := getEnv("DB_DRIVER", "postgres")
+		name := getEnv("DB_NAME", "")
 		if name == "" {
 			return fmt.Errorf("DB_NAME not set in .env")
 		}
-		host := getEnv(env, "DB_HOST", "127.0.0.1")
-		port := getEnv(env, "DB_PORT", "5432")
-		user := getEnv(env, "DB_USER", "postgres")
-		pass := getEnv(env, "DB_PASSWORD", "")
+		host := getEnv("DB_HOST", "127.0.0.1")
+		port := getEnv("DB_PORT", "5432")
+		user := getEnv("DB_USER", "postgres")
+		pass := getEnv("DB_PASSWORD", "")
 
 		switch driver {
 		case "postgres":
@@ -442,16 +451,18 @@ var dbDropCmd = &cobra.Command{
 	Use:   "db:drop",
 	Short: "Drop the application database",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		env := readDotEnv()
-		driver := getEnv(env, "DB_DRIVER", "postgres")
-		name := getEnv(env, "DB_NAME", "")
+		if err := config.LoadEnv(".env"); err != nil {
+			return err
+		}
+		driver := getEnv("DB_DRIVER", "postgres")
+		name := getEnv("DB_NAME", "")
 		if name == "" {
 			return fmt.Errorf("DB_NAME not set in .env")
 		}
-		host := getEnv(env, "DB_HOST", "127.0.0.1")
-		port := getEnv(env, "DB_PORT", "5432")
-		user := getEnv(env, "DB_USER", "postgres")
-		pass := getEnv(env, "DB_PASSWORD", "")
+		host := getEnv("DB_HOST", "127.0.0.1")
+		port := getEnv("DB_PORT", "5432")
+		user := getEnv("DB_USER", "postgres")
+		pass := getEnv("DB_PASSWORD", "")
 
 		fmt.Printf("WARNING: This will drop database %q. Type 'yes' to continue: ", name)
 		var answer string
@@ -604,7 +615,7 @@ func scaffoldNew(name string, frontend, force bool) error {
 			return err
 		}
 	}
-	key, _ := generateKey(32)
+	key, _ := secrets.GenerateKey()
 	writeProjectFile(name, "main.go", mainGoStub, map[string]any{"Name": name})
 	writeProjectFile(name, ".env", envStub, map[string]any{"AppKey": key, "Name": name})
 	writeProjectFile(name, "config/app.yaml", appYamlStub, map[string]any{"Name": name})
@@ -648,60 +659,29 @@ func writeProjectFile(root, path, tmplStr string, data map[string]any) {
 	_ = tmpl.Execute(f, data)
 }
 
-// readDotEnv parses the local .env file into a map.
-func readDotEnv() map[string]string {
-	data, err := os.ReadFile(".env")
-	if err != nil {
-		return map[string]string{}
-	}
-	m := make(map[string]string)
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		idx := strings.IndexByte(line, '=')
-		if idx < 0 {
-			continue
-		}
-		k := strings.TrimSpace(line[:idx])
-		v := strings.TrimSpace(line[idx+1:])
-		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-			v = v[1 : len(v)-1]
-		}
-		m[k] = v
-	}
-	return m
-}
-
-// getEnv returns the value from the env map, falling back to os.Getenv, then def.
-func getEnv(m map[string]string, key, def string) string {
-	if v, ok := m[key]; ok && v != "" {
-		return v
-	}
+// getEnv returns os.Getenv(key) (populated from .env by config.LoadEnv), or def.
+func getEnv(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
 	return def
 }
 
-func generateKey(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
-}
-
-func updateEnvKey(envFile, key, value string) {
+// updateEnvKey sets key=value in envFile. It refuses to replace a non-empty
+// existing value unless force is set: for APP_KEY that would make everything
+// encrypted with the old key unreadable.
+func updateEnvKey(envFile, key, value string, force bool) error {
 	data, err := os.ReadFile(envFile)
 	if err != nil {
-		return
+		return err
 	}
 	lines := strings.Split(string(data), "\n")
 	found := false
 	for i, line := range lines {
 		if strings.HasPrefix(line, key+"=") {
+			if old := strings.Trim(strings.TrimSpace(line[len(key)+1:]), `"'`); old != "" && !force {
+				return fmt.Errorf("%s already has a %s; replacing it makes data encrypted with the old key unreadable (use --force to replace it)", envFile, key)
+			}
 			lines[i] = key + "=" + value
 			found = true
 			break
@@ -710,7 +690,7 @@ func updateEnvKey(envFile, key, value string) {
 	if !found {
 		lines = append(lines, key+"="+value)
 	}
-	_ = os.WriteFile(envFile, []byte(strings.Join(lines, "\n")), 0644)
+	return os.WriteFile(envFile, []byte(strings.Join(lines, "\n")), 0644)
 }
 
 // migrationTableName derives the SQL table name from a migration's snake-case

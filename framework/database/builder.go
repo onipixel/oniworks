@@ -705,6 +705,7 @@ func (b *Builder) Save(dest any) error {
 	if len(cols) == 0 {
 		return fmt.Errorf("database: Save: no columns to update")
 	}
+	b.groupOrWheres()
 	b.wheres = append(b.wheres, whereClause{clause: pkCol + " = ?", args: []any{pkVal}})
 	query, args := b.buildUpdate(cols, vals)
 	query, args = b.normalizePlaceholders(query, args...)
@@ -840,10 +841,10 @@ func (b *Builder) Scan(dest any) error {
 // groups); ordering and paging are stripped from the inner query since they
 // don't affect the count.
 func (b *Builder) buildCount() (string, []any) {
+	b.orderBys = b.orderBys[:0]
+	b.limit, b.offset = 0, 0
 	if len(b.groupBys) > 0 {
 		b.selects = []string{"1"}
-		b.orderBys = b.orderBys[:0]
-		b.limit, b.offset = 0, 0
 		inner, args := b.buildSelect()
 		return "SELECT COUNT(*) FROM (" + inner + ") AS _oni_count", args
 	}
@@ -924,13 +925,12 @@ func (b *Builder) buildSelect() (string, []any) {
 // over WithTrashed: a builder scoped to trashed rows filters on
 // "deleted_at IS NOT NULL" even if WithTrashed was also called.
 func (b *Builder) softDeleteClause() string {
-	if !b.softDelete {
-		return ""
-	}
+	// onlyTrashed is checked first so the scope survives ForceDelete clearing
+	// softDelete: a hard delete of trashed rows must never reach live ones.
 	if b.onlyTrashed {
 		return b.db.grammar.QuoteIdent("deleted_at") + " IS NOT NULL"
 	}
-	if b.withTrashed {
+	if !b.softDelete || b.withTrashed {
 		return ""
 	}
 	return b.db.grammar.QuoteIdent("deleted_at") + " IS NULL"
@@ -988,10 +988,24 @@ func (b *Builder) buildUpdate(cols []string, vals []any) (string, []any) {
 func (b *Builder) buildDelete() (string, []any) {
 	where, wArgs := b.buildWhere()
 	query := "DELETE FROM " + b.db.grammar.QuoteIdent(b.table)
-	if where != "" {
-		query += " WHERE " + where
+	if clause := b.combineWhere(where); clause != "" {
+		query += " WHERE " + clause
 	}
 	return query, wArgs
+}
+
+// groupOrWheres folds the existing WHERE clauses into one parenthesized group
+// when they contain an OR, so a condition the builder appends afterwards (a
+// primary key, cursor, or match column) constrains the whole filter instead
+// of binding only to the last OR branch.
+func (b *Builder) groupOrWheres() {
+	for i := 1; i < len(b.wheres); i++ {
+		if b.wheres[i].or {
+			clause, args := b.buildWhere()
+			b.wheres = append(b.wheres[:0], whereClause{clause: clause, args: args})
+			return
+		}
+	}
 }
 
 func (b *Builder) buildWhere() (string, []any) {

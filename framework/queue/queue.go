@@ -26,6 +26,9 @@ type Driver interface {
 	// Push enqueues a payload on the named queue.
 	Push(ctx context.Context, queue string, p *Payload) error
 	// Pop reserves and returns the next ready payload, or nil if empty/not ready.
+	// It increments the payload's Attempts, and that count must survive a
+	// worker crash (reaper redelivery) so a job that kills its worker is
+	// eventually dead-lettered instead of redelivered forever.
 	Pop(ctx context.Context, queue string) (*Payload, error)
 	// Ack marks a previously popped payload as successfully processed and
 	// drops it from in-flight tracking.
@@ -177,17 +180,20 @@ func graceContext() (context.Context, context.CancelFunc) {
 }
 
 func (m *Manager) process(p *Payload) {
-	p.Attempts++
+	// The driver's Pop counts attempts (durably, for Redis), so a job that
+	// kills its worker still counts. Attempts can only exceed MaxAttempts that
+	// way, since normal failures dead-letter at MaxAttempts.
 	m.logger.Debug("queue: processing job", "id", p.ID, "class", p.Class, "attempt", p.Attempts)
+	if p.MaxAttempts > 0 && p.Attempts > p.MaxAttempts {
+		m.logger.Error("queue: job exceeded max attempts (worker crashed mid-job), dead-lettering", "id", p.ID)
+		m.dead(p)
+		return
+	}
 
 	job, err := p.Unmarshal()
 	if err != nil {
 		m.logger.Error("queue: failed to unmarshal job, sending to dead-letter", "id", p.ID, "error", err)
-		gctx, gcancel := graceContext()
-		if derr := m.driver.Dead(gctx, p); derr != nil {
-			m.logger.Error("queue: dead-letter failed", "id", p.ID, "error", derr)
-		}
-		gcancel()
+		m.dead(p)
 		return
 	}
 
@@ -199,11 +205,7 @@ func (m *Manager) process(p *Payload) {
 
 		if p.Attempts >= p.MaxAttempts {
 			m.logger.Error("queue: job exceeded max attempts, dead-lettering", "id", p.ID)
-			gctx, gcancel := graceContext()
-			if derr := m.driver.Dead(gctx, p); derr != nil {
-				m.logger.Error("queue: dead-letter failed", "id", p.ID, "error", derr)
-			}
-			gcancel()
+			m.dead(p)
 			return
 		}
 
@@ -227,6 +229,14 @@ func (m *Manager) process(p *Payload) {
 	gcancel()
 
 	m.logger.Debug("queue: job succeeded", "id", p.ID, "class", p.Class)
+}
+
+func (m *Manager) dead(p *Payload) {
+	gctx, gcancel := graceContext()
+	defer gcancel()
+	if derr := m.driver.Dead(gctx, p); derr != nil {
+		m.logger.Error("queue: dead-letter failed", "id", p.ID, "error", derr)
+	}
 }
 
 // safeHandle runs a job's Handle, converting a panic into an error so a

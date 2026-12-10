@@ -3,7 +3,8 @@ package memory
 import (
 	"bufio"
 	"bytes"
-	"crypto/subtle"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/gob"
 	"fmt"
@@ -201,29 +202,55 @@ func newGossipTransport(store *Store, bindAddr string, peers []string, secret st
 	return g
 }
 
-// handshake authenticates a freshly established connection by exchanging the
-// pre-shared secret in both directions. It is a no-op when no secret is
-// configured. Returns an error (and the caller closes the conn) on mismatch.
-func (g *gossipTransport) handshake(conn net.Conn) error {
+// handshake authenticates a freshly established connection with a mutual
+// HMAC-SHA256 challenge-response over the pre-shared secret; the secret itself
+// never goes on the wire. dialer distinguishes the two sides so a MAC cannot be
+// reflected back at its sender. It is a no-op when no secret is configured.
+// Returns an error (and the caller closes the conn) on mismatch.
+func (g *gossipTransport) handshake(conn net.Conn, dialer bool) error {
 	if g.secret == "" {
 		return nil
 	}
 	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	defer conn.SetDeadline(time.Time{})
 
-	// Send our secret length-prefixed.
-	if err := writeFrame(conn, []byte(g.secret)); err != nil {
+	myRole, peerRole := byte('A'), byte('D')
+	if dialer {
+		myRole, peerRole = peerRole, myRole
+	}
+	myNonce := make([]byte, 32)
+	if _, err := io.ReadFull(randReader, myNonce); err != nil {
+		return fmt.Errorf("gossip: handshake nonce: %w", err)
+	}
+	if err := writeFrame(conn, myNonce); err != nil {
 		return fmt.Errorf("gossip: handshake write: %w", err)
 	}
-	// Read the peer's secret and compare in constant time.
-	peer, err := readFrame(conn, len(g.secret)+1)
+	peerNonce, err := readFrame(conn, 32)
 	if err != nil {
 		return fmt.Errorf("gossip: handshake read: %w", err)
 	}
-	if subtle.ConstantTimeCompare(peer, []byte(g.secret)) != 1 {
+	if len(peerNonce) != 32 {
+		return fmt.Errorf("gossip: handshake rejected: bad nonce length %d", len(peerNonce))
+	}
+	if err := writeFrame(conn, g.handshakeMAC(myRole, peerNonce)); err != nil {
+		return fmt.Errorf("gossip: handshake write: %w", err)
+	}
+	peerMAC, err := readFrame(conn, sha256.Size)
+	if err != nil {
+		return fmt.Errorf("gossip: handshake read: %w", err)
+	}
+	if !hmac.Equal(peerMAC, g.handshakeMAC(peerRole, myNonce)) {
 		return fmt.Errorf("gossip: handshake rejected: peer secret mismatch")
 	}
 	return nil
+}
+
+// handshakeMAC returns HMAC-SHA256(secret, role||nonce).
+func (g *gossipTransport) handshakeMAC(role byte, nonce []byte) []byte {
+	m := hmac.New(sha256.New, []byte(g.secret))
+	m.Write([]byte{role})
+	m.Write(nonce)
+	return m.Sum(nil)
 }
 
 // writeFrame writes a 2-byte big-endian length prefix followed by b.
@@ -275,7 +302,7 @@ func (g *gossipTransport) acceptLoop(ln net.Listener) {
 // The connection is tracked so stop can close it (unblocking this readLoop);
 // otherwise inbound readLoops leaked across shutdown.
 func (g *gossipTransport) handleInbound(conn net.Conn) {
-	if err := g.handshake(conn); err != nil {
+	if err := g.handshake(conn, false); err != nil {
 		g.logger.Warn("gossip: rejecting inbound peer", "remote", conn.RemoteAddr(), "error", err)
 		_ = conn.Close()
 		return
@@ -331,7 +358,7 @@ func (g *gossipTransport) maintainConn(addr string) {
 			continue
 		}
 
-		if err := g.handshake(conn); err != nil {
+		if err := g.handshake(conn, true); err != nil {
 			g.logger.Warn("gossip: peer auth failed", "addr", addr, "error", err)
 			_ = conn.Close()
 			if !g.sleepUnlessDone(5 * time.Second) {

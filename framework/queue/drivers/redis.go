@@ -21,7 +21,9 @@ const deadQueue = "oni:queue:dead"
 // into a processing set scored by its visibility deadline. Ack/Release/Dead
 // clear the reservation; if a worker crashes first, the reaper (run on every
 // Pop) pushes the payload back onto the ready list once the deadline passes.
-// This gives at-least-once delivery instead of losing jobs on crash.
+// This gives at-least-once delivery instead of losing jobs on crash. Attempts
+// are counted in Redis at Pop (a per-queue ":attempts" hash cleared by
+// Ack/Dead), so a job that crashes its worker still hits MaxAttempts.
 type Redis struct {
 	client *redis.Client
 
@@ -49,6 +51,7 @@ func redisKey(q string) string      { return "oni:queue:" + q }
 func delayKey(q string) string      { return "oni:queue:" + q + ":delayed" }
 func processingKey(q string) string { return "oni:queue:" + q + ":processing" }
 func reservedKey(q string) string   { return "oni:queue:" + q + ":reserved" }
+func attemptsKey(q string) string   { return "oni:queue:" + q + ":attempts" }
 
 func (r *Redis) visibility() time.Duration {
 	if r.Visibility > 0 {
@@ -73,17 +76,18 @@ end
 return moved
 `)
 
-// popScript atomically pops the next ready payload and records its reservation
+// popScript atomically pops the next ready payload, records its reservation
 // (deadline in the processing zset, raw JSON in the reserved hash) so a crash
-// between pop and ack cannot lose the job.
-// KEYS: ready list, processing zset, reserved hash. ARGV: visibility deadline.
+// between pop and ack cannot lose the job, and counts the attempt in Redis so
+// a job that kills its worker still uses up its attempts.
+// KEYS: ready list, processing zset, reserved hash, attempts hash. ARGV: visibility deadline.
 var popScript = redis.NewScript(`
 local item = redis.call('RPOP', KEYS[1])
 if not item then return false end
 local id = cjson.decode(item)['id']
 redis.call('ZADD', KEYS[2], ARGV[1], id)
 redis.call('HSET', KEYS[3], id, item)
-return item
+return {item, redis.call('HINCRBY', KEYS[4], id, 1)}
 `)
 
 // reapScript atomically requeues reservations whose visibility deadline has
@@ -105,15 +109,12 @@ end
 return moved
 `)
 
-// clearScript drops a reservation (used by Ack/Release/Dead).
-// KEYS: processing zset, reserved hash. ARGV: payload ID.
-var clearScript = redis.NewScript(`
-redis.call('ZREM', KEYS[1], ARGV[1])
-redis.call('HDEL', KEYS[2], ARGV[1])
-return 1
-`)
-
 func (r *Redis) Push(ctx context.Context, q string, p *queue.Payload) error {
+	return push(ctx, r.client, q, p)
+}
+
+// push queues p's enqueue command on c.
+func push(ctx context.Context, c redis.Cmdable, q string, p *queue.Payload) error {
 	data, err := json.Marshal(p)
 	if err != nil {
 		return err
@@ -122,10 +123,10 @@ func (r *Redis) Push(ctx context.Context, q string, p *queue.Payload) error {
 	if p.AvailableAt.After(time.Now()) {
 		// Delayed job → sorted set, score = unix timestamp
 		score := float64(p.AvailableAt.Unix())
-		return r.client.ZAdd(ctx, delayKey(q), redis.Z{Score: score, Member: string(data)}).Err()
+		return c.ZAdd(ctx, delayKey(q), redis.Z{Score: score, Member: string(data)}).Err()
 	}
 
-	return r.client.LPush(ctx, redisKey(q), string(data)).Err()
+	return c.LPush(ctx, redisKey(q), string(data)).Err()
 }
 
 func (r *Redis) Pop(ctx context.Context, q string) (*queue.Payload, error) {
@@ -137,8 +138,8 @@ func (r *Redis) Pop(ctx context.Context, q string) (*queue.Payload, error) {
 	r.promoteDelayed(ctx, q, now)
 
 	deadline := strconv.FormatInt(now.Add(r.visibility()).Unix(), 10)
-	val, err := popScript.Run(ctx, r.client,
-		[]string{redisKey(q), processingKey(q), reservedKey(q)}, deadline).Text()
+	res, err := popScript.Run(ctx, r.client,
+		[]string{redisKey(q), processingKey(q), reservedKey(q), attemptsKey(q)}, deadline).Slice()
 	if err == redis.Nil {
 		return nil, nil
 	}
@@ -147,9 +148,12 @@ func (r *Redis) Pop(ctx context.Context, q string) (*queue.Payload, error) {
 	}
 
 	var p queue.Payload
-	if err := json.Unmarshal([]byte(val), &p); err != nil {
+	if err := json.Unmarshal([]byte(res[0].(string)), &p); err != nil {
 		return nil, err
 	}
+	// The Redis counter is authoritative; max() keeps counts of jobs released
+	// before the counter existed (upgrade from an older version).
+	p.Attempts = max(p.Attempts+1, int(res[1].(int64)))
 	return &p, nil
 }
 
@@ -164,15 +168,21 @@ func (r *Redis) reapExpired(ctx context.Context, q string, now time.Time) {
 		strconv.FormatInt(now.Unix(), 10)).Err()
 }
 
-// clearReservation drops p's in-flight tracking entry.
-func (r *Redis) clearReservation(ctx context.Context, p *queue.Payload) {
-	_ = clearScript.Run(ctx, r.client,
-		[]string{processingKey(p.Queue), reservedKey(p.Queue)}, p.ID).Err()
+// clearReservation queues the commands dropping p's in-flight tracking entry.
+// Callers run it in the same MULTI/EXEC as the requeue/dead-letter push, so a
+// crash or failover can never clear the reservation without the push landing.
+func clearReservation(ctx context.Context, tx redis.Pipeliner, p *queue.Payload) {
+	tx.ZRem(ctx, processingKey(p.Queue), p.ID)
+	tx.HDel(ctx, reservedKey(p.Queue), p.ID)
 }
 
 func (r *Redis) Ack(ctx context.Context, p *queue.Payload) error {
-	return clearScript.Run(ctx, r.client,
-		[]string{processingKey(p.Queue), reservedKey(p.Queue)}, p.ID).Err()
+	_, err := r.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+		clearReservation(ctx, tx, p)
+		tx.HDel(ctx, attemptsKey(p.Queue), p.ID)
+		return nil
+	})
+	return err
 }
 
 func (r *Redis) Dead(ctx context.Context, p *queue.Payload) error {
@@ -180,14 +190,26 @@ func (r *Redis) Dead(ctx context.Context, p *queue.Payload) error {
 	if err != nil {
 		return err
 	}
-	r.clearReservation(ctx, p)
-	return r.client.LPush(ctx, deadQueue, string(data)).Err()
+	_, err = r.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+		tx.LPush(ctx, deadQueue, string(data))
+		clearReservation(ctx, tx, p)
+		tx.HDel(ctx, attemptsKey(p.Queue), p.ID)
+		return nil
+	})
+	return err
 }
 
+// Release requeues p; its attempt counter is kept so the next Pop continues it.
 func (r *Redis) Release(ctx context.Context, p *queue.Payload, delay time.Duration) error {
 	p.AvailableAt = time.Now().Add(delay)
-	r.clearReservation(ctx, p)
-	return r.Push(ctx, p.Queue, p)
+	_, err := r.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
+		if err := push(ctx, tx, p.Queue, p); err != nil {
+			return err
+		}
+		clearReservation(ctx, tx, p)
+		return nil
+	})
+	return err
 }
 
 // DeadLetters returns up to n dead-lettered payloads.

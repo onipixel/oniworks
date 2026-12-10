@@ -71,6 +71,7 @@ func (m *Memory) Pop(ctx context.Context, q string) (*queue.Payload, error) {
 	for i, p := range items {
 		if !p.AvailableAt.After(now) {
 			m.queues[q] = append(items[:i], items[i+1:]...)
+			p.Attempts++ // the reaper requeues this same pointer, so the count survives a hung worker
 			m.inflight[p.ID] = reservation{p: p, deadline: now.Add(m.visibility())}
 			return p, nil
 		}

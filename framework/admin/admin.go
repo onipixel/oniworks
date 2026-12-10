@@ -8,12 +8,13 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -39,6 +40,10 @@ type Resource struct {
 	// is never written from form input regardless of this list — on edit the
 	// record is addressed by the URL id only.
 	Writable []string
+
+	// softDelete is set by Register when Model has a deleted_at column: reads
+	// then skip trashed rows and Delete stamps deleted_at instead of removing.
+	softDelete bool
 }
 
 // Authorizer decides whether a request may access the admin panel. It runs
@@ -228,12 +233,17 @@ func (p *Panel) Register(r *Resource) {
 	if r.PerPage <= 0 {
 		r.PerPage = 25
 	}
+	if r.Model != nil {
+		r.softDelete = slices.Contains(database.Columns(r.Model), "deleted_at")
+	}
 	if len(r.Columns) == 0 {
-		r.Columns = exportedFields(r.Model)
+		r.Columns = database.Columns(r.Model)
 	}
 	if len(r.Writable) == 0 {
 		for _, c := range r.Columns {
-			if c != "id" {
+			switch c {
+			case "id", "created_at", "updated_at", "deleted_at":
+			default:
 				r.Writable = append(r.Writable, c)
 			}
 		}
@@ -304,15 +314,15 @@ func (p *Panel) handleList(w http.ResponseWriter, r *http.Request, res *Resource
 
 	// The total must honor the same search filter as the page query, or the
 	// pagination math is wrong whenever a search is active.
-	total, err := applyFilter(p.db.Table(res.Slug)).Count()
+	total, err := applyFilter(p.table(res)).Count()
 	if err != nil {
 		slog.Error("oni admin: count query failed", "resource", res.Slug, "error", err)
 	}
 
-	qb := applyFilter(p.db.Table(res.Slug)).Limit(res.PerPage).Offset((page - 1) * res.PerPage)
+	qb := applyFilter(p.table(res)).Limit(res.PerPage).Offset((page - 1) * res.PerPage)
 
 	var rows []map[string]any
-	if err := qb.Scan(&rows); err != nil {
+	if err := qb.All(&rows); err != nil {
 		p.serverError(w, r, "list query failed", res.Slug, err)
 		return
 	}
@@ -373,7 +383,7 @@ func (p *Panel) handleEdit(w http.ResponseWriter, req *http.Request, res *Resour
 		}
 		action := req.FormValue("_method")
 		if action == "DELETE" {
-			if err := p.db.Table(res.Slug).Where("id = ?", id).Delete(); err != nil {
+			if err := p.table(res).Where("id = ?", id).Delete(); err != nil {
 				p.serverError(w, req, "delete failed", res.Slug, err)
 				return
 			}
@@ -388,7 +398,7 @@ func (p *Panel) handleEdit(w http.ResponseWriter, req *http.Request, res *Resour
 			http.Error(w, "no writable columns", http.StatusBadRequest)
 			return
 		}
-		if err := p.db.Table(res.Slug).Where("id = ?", id).Update(database.Map(row)); err != nil {
+		if err := p.table(res).Where("id = ?", id).Update(database.Map(row)); err != nil {
 			p.serverError(w, req, "update failed", res.Slug, err)
 			return
 		}
@@ -397,8 +407,11 @@ func (p *Panel) handleEdit(w http.ResponseWriter, req *http.Request, res *Resour
 	}
 
 	var row map[string]any
-	if err := p.db.Table(res.Slug).Where("id = ?", id).Scan(&row); err != nil {
+	if err := p.table(res).Where("id = ?", id).First(&row); errors.Is(err, database.ErrNotFound) {
 		http.Error(w, "not found", http.StatusNotFound)
+		return
+	} else if err != nil {
+		p.serverError(w, req, "load failed", res.Slug, err)
 		return
 	}
 	p.render(w, "form.html", map[string]any{
@@ -443,7 +456,7 @@ func (p *Panel) APIHandler() http.Handler {
 		slug := r.Slug
 		mux.HandleFunc("/"+slug, p.guard(func(w http.ResponseWriter, req *http.Request) {
 			var rows []map[string]any
-			if err := p.db.Table(slug).Limit(r.PerPage).Scan(&rows); err != nil {
+			if err := p.table(r).Limit(r.PerPage).All(&rows); err != nil {
 				slog.Error("oni admin: api list failed", "resource", slug, "error", err)
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal error"})
 				return
@@ -521,27 +534,14 @@ func (r *Resource) hasColumn(name string) bool {
 	return false
 }
 
-func exportedFields(model any) []string {
-	t := reflect.TypeOf(model)
-	for t.Kind() == reflect.Ptr {
-		t = t.Elem()
+// table starts a query on the resource's table, scoped to live rows when the
+// model is soft-deletable.
+func (p *Panel) table(res *Resource) *database.Builder {
+	qb := p.db.Table(res.Slug)
+	if res.softDelete {
+		qb = qb.SoftDelete()
 	}
-	var fields []string
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if f.IsExported() {
-			tag := f.Tag.Get("db")
-			if tag == "-" {
-				continue
-			}
-			name := tag
-			if name == "" {
-				name = strings.ToLower(f.Name)
-			}
-			fields = append(fields, name)
-		}
-	}
-	return fields
+	return qb
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

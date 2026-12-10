@@ -15,6 +15,8 @@ import (
 type structInfo struct {
 	// fields maps column name → struct field index path
 	fields map[string][]int
+	// columns lists the mapped column names in field declaration order.
+	columns []string
 
 	pkCol    string // column name of the primary key field
 	pkIndex  []int  // field index path for PK
@@ -77,6 +79,7 @@ func buildStructInfo(t reflect.Type) *structInfo {
 		}
 		colName, opts := parseTag(tag, f.Name)
 		info.fields[colName] = []int{i}
+		info.columns = append(info.columns, colName)
 		if containsOpt(opts, "primaryKey") {
 			info.pkCol = colName
 			info.pkIndex = []int{i}
@@ -100,6 +103,12 @@ func buildStructInfo(t reflect.Type) *structInfo {
 		info.updateCols = append(info.updateCols, col)
 	}
 	return info
+}
+
+// Columns returns the column names model's fields map to, in declaration
+// order, using the scanner's own db-tag rules (relations and "-" skipped).
+func Columns(model any) []string {
+	return append([]string(nil), getStructInfo(model).columns...)
 }
 
 // ─────────────────────────── struct field access ───────────────────
@@ -297,10 +306,11 @@ type nullableScanner struct {
 }
 
 func (ns *nullableScanner) Scan(src any) error {
-	if src == nil {
+	dest := ns.field.Addr().Interface()
+	// A sql.Scanner field (sql.NullString, ...) must see NULL to reset itself.
+	if _, ok := dest.(sql.Scanner); !ok && src == nil {
 		return nil
 	}
-	dest := ns.field.Addr().Interface()
 	return convertAssign(dest, src)
 }
 
@@ -323,6 +333,9 @@ func (ns *nullablePtrScanner) Scan(src any) error {
 
 // convertAssign is a minimal sql value converter.
 func convertAssign(dest, src any) error {
+	if s, ok := dest.(sql.Scanner); ok {
+		return s.Scan(src)
+	}
 	switch d := dest.(type) {
 	case *string:
 		switch s := src.(type) {

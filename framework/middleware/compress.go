@@ -49,7 +49,15 @@ func Compress(level ...int) onihttp.MiddlewareFunc {
 			orig := c.Response.Unwrap()
 			gw := &gzipWriter{ResponseWriter: orig, pool: pool, status: http.StatusOK}
 			c.Response.Wrap(gw)
-			defer gw.close()
+			defer func() {
+				gw.close()
+				// Nothing written (e.g. the handler returned an error): give
+				// the error handler the original writer, otherwise its body
+				// goes into a gzip stream that is never flushed.
+				if !c.Response.Committed() {
+					c.Response.Wrap(orig)
+				}
+			}()
 
 			return next(c)
 		}

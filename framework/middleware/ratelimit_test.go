@@ -131,3 +131,49 @@ func TestRateLimitAllowSinglePass(t *testing.T) {
 		t.Fatal("reset time of a full window must be in the future")
 	}
 }
+
+// TestRateLimitRejectsZeroConfig: max or window <= 0 is a startup
+// configuration error (previously an index panic per request, or a
+// NewTicker(0) panic in a goroutine that crashed the process).
+func TestRateLimitRejectsZeroConfig(t *testing.T) {
+	for _, tc := range []struct {
+		max    int
+		window time.Duration
+	}{{0, time.Minute}, {1, 0}, {-1, time.Minute}} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("RateLimit(%d, %s) did not panic", tc.max, tc.window)
+				}
+			}()
+			RateLimit(tc.max, tc.window)
+		}()
+	}
+}
+
+// TestRateLimitSlidingWindowTrips verifies the counter trips at max and that
+// half a window later the previous window still counts for half.
+func TestRateLimitSlidingWindowTrips(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := newSlidingWindowStore(ctx, 10, time.Minute)
+	allowedN := func() (n int) {
+		for i := 0; i < 20; i++ {
+			if ok, _, _ := s.Allow("k"); ok {
+				n++
+			}
+		}
+		return n
+	}
+	if n := allowedN(); n != 10 {
+		t.Fatalf("allowed %d in a fresh window, want 10", n)
+	}
+	// Move to the middle of the next window: 10 * (1 - 0.5) = 5 still count.
+	e := s.getOrCreate("k")
+	e.mu.Lock()
+	e.start = e.start.Add(-time.Minute - 30*time.Second)
+	e.mu.Unlock()
+	if n := allowedN(); n < 4 || n > 6 {
+		t.Fatalf("allowed %d half a window later, want ~5", n)
+	}
+}

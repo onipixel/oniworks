@@ -643,6 +643,7 @@ func (b *Builder) ChunkByID(size int, fn func(batch []map[string]any) error) err
 	b.orderBys = append(b.orderBys[:0], idQ+" ASC")
 	b.limit = size
 	b.offset = 0
+	b.groupOrWheres()
 	baseWheres := len(b.wheres)
 	var lastID any
 	for {
@@ -722,6 +723,7 @@ func (b *Builder) CursorPaginate(col string, after any, perPage int, dest any) (
 		perPage = 15
 	}
 	if after != nil {
+		b.groupOrWheres()
 		b.wheres = append(b.wheres, whereClause{clause: q + " > ?", args: []any{after}})
 	}
 	b.orderBys = append(b.orderBys[:0], q+" ASC")
@@ -943,6 +945,7 @@ func (b *Builder) applyMatchWheres(op string, match Map) error {
 	if len(match) == 0 {
 		return fmt.Errorf("database: %s: match map must not be empty", op)
 	}
+	b.groupOrWheres()
 	for _, k := range sortedKeys(match) {
 		q, ok := b.quoteStrictColumn(k)
 		if !ok {

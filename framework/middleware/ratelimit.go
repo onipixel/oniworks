@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -31,6 +33,9 @@ type RateLimitConfig struct {
 //
 //	middleware.RateLimit(100, time.Minute)  // 100 req/min per IP
 func RateLimit(max int, window time.Duration, opts ...RateLimitConfig) onihttp.MiddlewareFunc {
+	if max <= 0 || window <= 0 {
+		panic(fmt.Sprintf("middleware: RateLimit requires max > 0 and window > 0, got max=%d window=%s", max, window))
+	}
 	retryAfter := strconv.Itoa(int(window.Seconds()))
 	cfg := RateLimitConfig{
 		Max:    max,
@@ -83,10 +88,14 @@ func RateLimit(max int, window time.Duration, opts ...RateLimitConfig) onihttp.M
 
 // ─────────────────────────── sliding window counter ────────────────
 
-// windowEntry tracks request timestamps for one key.
+// windowEntry is a sliding-window counter for one key: request counts for the
+// previous and current fixed windows, so memory per key is O(1) regardless of
+// the limit (a timestamp per request would be ~1 GB for 1000/h × 50k IPs).
 type windowEntry struct {
-	mu         sync.Mutex
-	timestamps []time.Time
+	mu    sync.Mutex
+	start time.Time // start of the current fixed window
+	prev  int       // requests in the previous window
+	cur   int       // requests in the current window
 }
 
 // slidingWindowStore holds per-key sliding window state.
@@ -111,38 +120,43 @@ func newSlidingWindowStore(ctx context.Context, max int, window time.Duration) *
 	return s
 }
 
-// Allow reports whether the request is within the rate limit, recording the
-// timestamp when it is. It also returns the number of remaining requests in
-// the current window and the time the window resets (when the oldest recorded
-// request falls out of the window) — all computed in a single pass under the
-// entry lock.
+// Allow reports whether the request is within the rate limit, counting it when
+// it is. The sliding-window estimate weights the previous window's count by how
+// much of it still overlaps the sliding window. It also returns the remaining
+// requests and when the current window ends (reset).
 func (s *slidingWindowStore) Allow(key string) (allowed bool, remaining int, reset time.Time) {
 	entry := s.getOrCreate(key)
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 
 	now := time.Now()
-	cutoff := now.Add(-s.window)
+	s.advance(entry, now)
+	reset = entry.start.Add(s.window)
 
-	// Evict expired timestamps (sliding window)
-	valid := entry.timestamps[:0]
-	for _, t := range entry.timestamps {
-		if t.After(cutoff) {
-			valid = append(valid, t)
-		}
+	elapsed := float64(now.Sub(entry.start)) / float64(s.window)
+	estimate := float64(entry.prev)*(1-elapsed) + float64(entry.cur)
+	if estimate >= float64(s.max) {
+		return false, 0, reset
 	}
-	entry.timestamps = valid
-
-	if len(entry.timestamps) >= s.max {
-		return false, 0, entry.timestamps[0].Add(s.window)
-	}
-	entry.timestamps = append(entry.timestamps, now)
-
-	remaining = s.max - len(entry.timestamps)
+	entry.cur++
+	remaining = s.max - int(math.Ceil(estimate+1))
 	if remaining < 0 {
 		remaining = 0
 	}
-	return true, remaining, entry.timestamps[0].Add(s.window)
+	return true, remaining, reset
+}
+
+// advance rolls the entry's fixed windows forward to now.
+func (s *slidingWindowStore) advance(e *windowEntry, now time.Time) {
+	switch elapsed := now.Sub(e.start); {
+	case elapsed < s.window:
+	case elapsed < 2*s.window:
+		e.prev, e.cur = e.cur, 0
+		e.start = e.start.Add(s.window)
+	default: // idle for 2+ windows (or a new entry): nothing left to weigh
+		e.prev, e.cur = 0, 0
+		e.start = now
+	}
 }
 
 func (s *slidingWindowStore) getOrCreate(key string) *windowEntry {
@@ -170,18 +184,12 @@ func (s *slidingWindowStore) cleanup(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cutoff := time.Now().Add(-s.window)
+			// Entries idle for 2+ windows carry no state; O(1) check per key.
+			cutoff := time.Now().Add(-2 * s.window)
 			s.mu.Lock()
 			for key, entry := range s.entries {
 				entry.mu.Lock()
-				valid := entry.timestamps[:0]
-				for _, t := range entry.timestamps {
-					if t.After(cutoff) {
-						valid = append(valid, t)
-					}
-				}
-				entry.timestamps = valid
-				if len(entry.timestamps) == 0 {
+				if entry.start.Before(cutoff) {
 					delete(s.entries, key)
 				}
 				entry.mu.Unlock()

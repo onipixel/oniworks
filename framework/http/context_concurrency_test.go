@@ -46,3 +46,21 @@ func TestConcurrentStoreAccess(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestWithContextKeepsOriginalOutOfPool is the cross-request leak regression:
+// the clone shares the original's Request/Response/store, so releasing the
+// original must not recycle them into a later request.
+func TestWithContextKeepsOriginalOutOfPool(t *testing.T) {
+	c := AcquireContext(httptest.NewRecorder(), httptest.NewRequest("GET", "/a", nil))
+	clone := c.WithContext(context.Background())
+	ReleaseContext(c)
+
+	if clone.Request.Request == nil {
+		t.Fatal("original was returned to the pool while a WithContext clone still references it")
+	}
+	other := AcquireContext(httptest.NewRecorder(), httptest.NewRequest("GET", "/b", nil))
+	other.Set("user", "B")
+	if _, ok := clone.Get("user"); ok {
+		t.Fatal("clone sees another request's store")
+	}
+}

@@ -61,23 +61,27 @@ func (r *Request) Params() map[string]string {
 
 // IP returns the client IP address.
 //
-// X-Forwarded-For / X-Real-IP are only honored when the direct peer
-// (RemoteAddr) is a configured trusted proxy — see SetTrustedProxies. By
-// default no proxies are trusted, so these client-controllable headers are
-// ignored and the direct peer address is returned. This prevents a client from
-// spoofing its IP to bypass IP-based rate limiting or forge audit logs.
+// X-Forwarded-For is only honored when the direct peer (RemoteAddr) is a
+// configured trusted proxy — see SetTrustedProxies. By default no proxies are
+// trusted, so the header is ignored and the direct peer address is returned.
+// The header is walked right to left and the first hop that is not a trusted
+// proxy is the client: entries left of it are client-controlled and could be
+// spoofed to bypass IP-based rate limiting or forge audit logs.
 func (r *Request) IP() string {
-	peer := r.remoteIP()
-	if r.trustsPeer(peer) {
-		if ip := r.Header.Get("X-Real-IP"); ip != "" {
-			return strings.TrimSpace(ip)
-		}
-		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-			ips := strings.Split(forwarded, ",")
-			return strings.TrimSpace(ips[0])
+	ip := r.remoteIP()
+	if !r.trustsPeer(ip) {
+		return ip
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		if hop := strings.TrimSpace(hops[i]); hop != "" {
+			ip = hop
+			if !r.trustsPeer(ip) {
+				return ip
+			}
 		}
 	}
-	return peer
+	return ip // every hop is trusted: the leftmost is the origin
 }
 
 // trustsPeer reports whether the direct peer is a configured trusted proxy,

@@ -68,6 +68,24 @@ func TestParseLineDoubleQuotedEscapes(t *testing.T) {
 	}
 }
 
+func TestParseLineCommentsAndQuotes(t *testing.T) {
+	cases := []struct{ line, want string }{
+		{`DB_PASSWORD=Sup3r#Secret`, "Sup3r#Secret"},
+		{`A="My App" # name`, "My App"},
+		{`A='My #App' # name`, "My #App"},
+		{`A=oni	# tab comment`, "oni"},
+		{`A= # only a comment`, ""},
+		{`A=#literal`, "#literal"},
+		{`A="say \"hi\"" # c`, `say \"hi\"`},
+		{`A="unterminated`, `"unterminated`},
+	}
+	for _, c := range cases {
+		if _, got, err := parseLine(c.line); err != nil || got != c.want {
+			t.Errorf("parseLine(%q) = %q, %v; want %q", c.line, got, err, c.want)
+		}
+	}
+}
+
 // TestLoadEnvEndToEnd exercises the whole file loader with the tricky cases.
 func TestLoadEnvEndToEnd(t *testing.T) {
 	path := writeEnv(t, `# comment line

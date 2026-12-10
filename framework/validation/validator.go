@@ -18,6 +18,7 @@ package validation
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -158,9 +159,12 @@ func (v *Validator) Validate(s any) error {
 func (v *Validator) ValidateMap(data map[string]any, rules Rules) Errors {
 	errs := make(Errors)
 	for field, ruleStr := range rules {
-		val := data[field]
+		val, absent := deref(data[field])
 		parsed := parseRuleString(ruleStr)
 		for _, r := range parsed {
+			if absent && r.name != "required" {
+				continue
+			}
 			if msg := v.applyRule(r, val); msg != "" {
 				errs.Add(field, v.resolveMessage(msg, r, field, nil))
 			}
@@ -201,10 +205,13 @@ func (v *Validator) validateStruct(rv reflect.Value, errs Errors, prefix string)
 
 	// Apply the tagged rules for this struct's own fields.
 	for _, fr := range rules {
-		fv := rv.Field(fr.index)
+		val, absent := deref(rv.Field(fr.index).Interface())
 		fieldName := prefix + fr.name
 		for _, r := range fr.rules {
-			if msg := v.applyRule(r, fv.Interface()); msg != "" {
+			if absent && r.name != "required" {
+				continue
+			}
+			if msg := v.applyRule(r, val); msg != "" {
 				errs.Add(fieldName, v.resolveMessage(msg, r, fieldName, fr.msgs))
 			}
 		}
@@ -257,6 +264,20 @@ func fieldNameFor(f reflect.StructField) string {
 	return strings.Split(name, ",")[0]
 }
 
+// deref returns the value rules should see: a non-nil pointer is dereferenced
+// so rules check the pointed-to value. absent is true for nil (nil pointer or
+// missing map key), on which only "required" applies.
+func deref(val any) (_ any, absent bool) {
+	rv := reflect.ValueOf(val)
+	if rv.Kind() != reflect.Ptr {
+		return val, val == nil
+	}
+	if rv.IsNil() {
+		return nil, true
+	}
+	return rv.Elem().Interface(), false
+}
+
 // isScalarStruct reports whether v is a struct type that should be validated as
 // an opaque scalar rather than descended into (currently time.Time).
 func isScalarStruct(v reflect.Value) bool {
@@ -288,12 +309,14 @@ type parsedRule struct {
 	name  string
 	param string
 
-	intN  int  // param as int (min/max/len)
+	intN  int // param as int (min/max/len)
 	intOK bool
 	f     float64 // param as float (gt/gte/lt/lte)
 	fOK   bool
 	opts  []string       // param split on spaces (oneof)
 	re    *regexp.Regexp // compiled param (regex); nil if invalid
+
+	numeric bool // rule set includes "numeric": min/max compare the value, not the length
 }
 
 func (v *Validator) structRules(rt reflect.Type) []fieldRule {
@@ -387,6 +410,14 @@ func parseRuleString(s string) []parsedRule {
 		}
 		rules = append(rules, r)
 	}
+	for _, r := range rules {
+		if r.name == "numeric" {
+			for i := range rules {
+				rules[i].numeric = true
+			}
+			break
+		}
+	}
 	return rules
 }
 
@@ -440,7 +471,7 @@ func (v *Validator) applyRule(r parsedRule, val any) string {
 		}
 	case "numeric":
 		if str := stringify(val); str != "" {
-			if _, err := strconv.ParseFloat(str, 64); err != nil {
+			if _, err := toFloat(str); err != nil {
 				return "must be a number"
 			}
 		}
@@ -448,7 +479,8 @@ func (v *Validator) applyRule(r parsedRule, val any) string {
 		if !r.intOK {
 			return fmt.Sprintf("invalid min parameter %q", r.param)
 		}
-		if s, ok := val.(string); ok {
+		// A non-numeric string under "numeric" falls through: numeric reports it.
+		if s, ok := val.(string); ok && !r.numeric {
 			if utf8.RuneCountInString(s) < r.intN {
 				return fmt.Sprintf("must be at least %d characters", r.intN)
 			}
@@ -456,14 +488,14 @@ func (v *Validator) applyRule(r parsedRule, val any) string {
 			if i < float64(r.intN) {
 				return fmt.Sprintf("must be at least %d", r.intN)
 			}
-		} else {
+		} else if !ok {
 			return fmt.Sprintf("min rule cannot be applied to %T", val)
 		}
 	case "max":
 		if !r.intOK {
 			return fmt.Sprintf("invalid max parameter %q", r.param)
 		}
-		if s, ok := val.(string); ok {
+		if s, ok := val.(string); ok && !r.numeric {
 			if utf8.RuneCountInString(s) > r.intN {
 				return fmt.Sprintf("must be at most %d characters", r.intN)
 			}
@@ -471,7 +503,7 @@ func (v *Validator) applyRule(r parsedRule, val any) string {
 			if i > float64(r.intN) {
 				return fmt.Sprintf("must be at most %d", r.intN)
 			}
-		} else {
+		} else if !ok {
 			return fmt.Sprintf("max rule cannot be applied to %T", val)
 		}
 	case "len":
@@ -482,6 +514,12 @@ func (v *Validator) applyRule(r parsedRule, val any) string {
 			if utf8.RuneCountInString(s) != r.intN {
 				return fmt.Sprintf("must be exactly %d characters", r.intN)
 			}
+		} else if rv := reflect.ValueOf(val); rv.Kind() == reflect.Slice || rv.Kind() == reflect.Map || rv.Kind() == reflect.Array {
+			if rv.Len() != r.intN {
+				return fmt.Sprintf("must contain exactly %d items", r.intN)
+			}
+		} else {
+			return fmt.Sprintf("len rule cannot be applied to %T", val)
 		}
 	case "oneof":
 		str := stringify(val)
@@ -491,33 +529,29 @@ func (v *Validator) applyRule(r parsedRule, val any) string {
 			}
 		}
 		return fmt.Sprintf("must be one of: %s", strings.Join(r.opts, ", "))
-	case "gt":
+	case "gt", "gte", "lt", "lte":
 		if !r.fOK {
-			return fmt.Sprintf("invalid gt parameter %q", r.param)
+			return fmt.Sprintf("invalid %s parameter %q", r.name, r.param)
 		}
-		if i, err := toFloat(val); err == nil && i <= r.f {
-			return fmt.Sprintf("must be greater than %s", r.param)
+		i, err := toFloat(val)
+		if err != nil {
+			if s, ok := val.(string); ok {
+				if s == "" {
+					return "" // empty optional input, like the string rules; add required to demand it
+				}
+				return "must be a number"
+			}
+			return fmt.Sprintf("%s rule cannot be applied to %T", r.name, val)
 		}
-	case "gte":
-		if !r.fOK {
-			return fmt.Sprintf("invalid gte parameter %q", r.param)
-		}
-		if i, err := toFloat(val); err == nil && i < r.f {
-			return fmt.Sprintf("must be greater than or equal to %s", r.param)
-		}
-	case "lt":
-		if !r.fOK {
-			return fmt.Sprintf("invalid lt parameter %q", r.param)
-		}
-		if i, err := toFloat(val); err == nil && i >= r.f {
-			return fmt.Sprintf("must be less than %s", r.param)
-		}
-	case "lte":
-		if !r.fOK {
-			return fmt.Sprintf("invalid lte parameter %q", r.param)
-		}
-		if i, err := toFloat(val); err == nil && i > r.f {
-			return fmt.Sprintf("must be less than or equal to %s", r.param)
+		switch {
+		case r.name == "gt" && i <= r.f:
+			return "must be greater than " + r.param
+		case r.name == "gte" && i < r.f:
+			return "must be greater than or equal to " + r.param
+		case r.name == "lt" && i >= r.f:
+			return "must be less than " + r.param
+		case r.name == "lte" && i > r.f:
+			return "must be less than or equal to " + r.param
 		}
 	case "regex":
 		if r.re == nil {
@@ -583,11 +617,24 @@ func toFloat(v any) (float64, error) {
 	case uint64:
 		return float64(n), nil
 	case float32:
-		return float64(n), nil
+		return finite(float64(n))
 	case float64:
-		return n, nil
+		return finite(n)
 	case string:
-		return strconv.ParseFloat(n, 64)
+		f, err := strconv.ParseFloat(n, 64)
+		if err != nil {
+			return 0, err
+		}
+		return finite(f)
 	}
 	return 0, fmt.Errorf("not a number")
+}
+
+// finite rejects NaN and ±Inf: ParseFloat accepts "NaN"/"Inf", and NaN
+// compares false against every bound, so it would slip past gt/lt/min/max.
+func finite(f float64) (float64, error) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, fmt.Errorf("not a finite number")
+	}
+	return f, nil
 }

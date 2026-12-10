@@ -55,12 +55,13 @@ func DefaultConfig() Config {
 
 // Session represents a single user session.
 type Session struct {
-	ID      string
-	data    map[string]any
-	store   Store
-	cfg     Config
-	dirty   bool // true if data was modified (needs save)
-	isNew   bool
+	ID    string
+	data  map[string]any
+	store Store
+	cfg   Config
+	dirty bool // true if data was modified (needs save)
+	isNew bool
+	w     http.ResponseWriter // from Start: Regenerate sets the new cookie before the handler writes
 }
 
 // Manager manages session lifecycle.
@@ -100,11 +101,15 @@ func (m *Manager) Start(ctx context.Context, r *http.Request, w http.ResponseWri
 		return m.create(ctx, w)
 	}
 
+	// Refresh the cookie's MaxAge now: Start runs before the handler writes,
+	// whereas Save runs after the (unbuffered) response is already sent.
+	setCookie(w, m.cfg, cookie.Value)
 	return &Session{
 		ID:    cookie.Value,
 		data:  data,
 		store: m.store,
 		cfg:   m.cfg,
+		w:     w,
 	}, nil
 }
 
@@ -118,35 +123,36 @@ func (m *Manager) create(ctx context.Context, w http.ResponseWriter) (*Session, 
 		data:  make(map[string]any),
 		store: m.store,
 		cfg:   m.cfg,
-		dirty: true,
-		isNew: true,
+		isNew: true, // not dirty: an empty session is only stored once it gets data
+		w:     w,
 	}
-	m.setCookie(w, id)
+	setCookie(w, m.cfg, id)
 	return sess, nil
 }
 
-func (m *Manager) setCookie(w http.ResponseWriter, id string) {
+func setCookie(w http.ResponseWriter, cfg Config, id string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     m.cfg.CookieName,
+		Name:     cfg.CookieName,
 		Value:    id,
-		Path:     m.cfg.Path,
-		Domain:   m.cfg.Domain,
-		MaxAge:   int(m.cfg.TTL.Seconds()),
-		Secure:   m.cfg.Secure,
-		HttpOnly: m.cfg.HTTPOnly,
-		SameSite: m.cfg.SameSite,
+		Path:     cfg.Path,
+		Domain:   cfg.Domain,
+		MaxAge:   int(cfg.TTL.Seconds()),
+		Secure:   cfg.Secure,
+		HttpOnly: cfg.HTTPOnly,
+		SameSite: cfg.SameSite,
 	})
 }
 
-// Save persists the session data to the store. Call this at the end of each request.
-func (m *Manager) Save(ctx context.Context, w http.ResponseWriter, sess *Session) error {
+// Save persists the session data to the store. Call this at the end of each
+// request. The cookie is not set here (the response is usually already
+// written by now); Start and Regenerate set it before the handler writes.
+func (m *Manager) Save(ctx context.Context, _ http.ResponseWriter, sess *Session) error {
 	if !sess.dirty {
 		return nil
 	}
 	if err := m.store.Set(ctx, sess.ID, sess.data, m.cfg.TTL); err != nil {
 		return fmt.Errorf("session: save: %w", err)
 	}
-	m.setCookie(w, sess.ID)
 	sess.dirty = false
 	return nil
 }
@@ -209,7 +215,8 @@ func (s *Session) IsNew() bool { return s.isNew }
 // Regenerate rotates the session ID while preserving the session data. Call it
 // on any privilege change — especially after login — to prevent session
 // fixation, where an attacker fixes a victim's pre-auth session ID and reuses
-// it once authenticated. The new ID is written to the cookie on the next Save.
+// it once authenticated. The new cookie is set immediately (call Regenerate
+// before writing the response); the data is persisted on the next Save.
 func (s *Session) Regenerate(ctx context.Context) error {
 	if s.store == nil {
 		return fmt.Errorf("session: regenerate: no store bound to session")
@@ -220,6 +227,9 @@ func (s *Session) Regenerate(ctx context.Context) error {
 	}
 	s.ID = newID
 	s.dirty = true
+	if s.w != nil {
+		setCookie(s.w, s.cfg, newID)
+	}
 	return nil
 }
 
