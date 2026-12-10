@@ -24,8 +24,13 @@ type Options struct {
 	// Leave empty to run in single-node mode (no gossip, no cross-node sync).
 	BindAddr string
 
-	// Peers is the list of known peer addresses for gossip bootstrapping.
-	// Example: []string{"10.0.0.2:7946", "10.0.0.3:7946"}
+	// Peers lists the other nodes, as "<nodeID>@<host:port>" or a plain
+	// "<host:port>". Every node dials every peer (full mesh). On connect, nodes
+	// exchange IDs and refuse a peer that shares their NodeID, answers at an
+	// address configured for another node, or (when every entry has an ID)
+	// has a different member list. An entry with this node's own ID is
+	// skipped, so all nodes can share one list.
+	// Example: []string{"node-2@10.0.0.2:7946", "node-3@10.0.0.3:7946"}
 	Peers []string
 
 	// GossipSecret is a pre-shared secret used to authenticate peer connections.
@@ -126,6 +131,9 @@ func New(opts Options) *Store {
 	nodeID := opts.NodeID
 	if nodeID == "" {
 		nodeID = generateNodeID()
+		if _, members := parsePeers("", opts.Peers); members != nil && opts.RedisURL == "" {
+			slog.Error("memory: Peers carry node IDs but NodeID is empty; peers will refuse this node — set NodeID to this node's ID from the list")
+		}
 		if opts.BindAddr != "" || opts.RedisURL != "" {
 			slog.Warn("memory: NodeID not set; each restart adds a permanent vector-clock entry to every value and sync message — set a stable NodeID per node", "node_id", nodeID)
 		}

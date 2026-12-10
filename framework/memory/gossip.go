@@ -51,11 +51,12 @@ type gossipMsg struct {
 // gossipTransport manages TCP connections to peer nodes and broadcasts
 // delta messages (set/delete/publish) to all of them.
 type gossipTransport struct {
-	store  *Store
-	peers  []string
-	secret string
-	conns  map[string]*peerConn
-	mu     sync.RWMutex
+	store      *Store
+	peers      []peer
+	memberHash [32]byte // zero for a gossip-only cluster (see parsePeers)
+	secret     string
+	conns      map[string]*peerConn
+	mu         sync.RWMutex
 	// listener is created synchronously in newGossipTransport (before any
 	// transport goroutine starts), so stop can read it without a data race.
 	listener net.Listener
@@ -74,6 +75,7 @@ type gossipTransport struct {
 // (connection closed, re-dialed by maintainConn) on a write error, a deadline
 // trip, or queue overflow.
 type peerConn struct {
+	nodeID    string // the peer's node ID, from its hello
 	conn      net.Conn
 	out       chan gossipMsg
 	done      chan struct{} // closed when the peer is dropped
@@ -208,14 +210,16 @@ func readMsgFrame(r io.Reader) ([]byte, error) {
 }
 
 func newGossipTransport(store *Store, bindAddr string, peers []string, secret string) *gossipTransport {
+	parsed, members := parsePeers(store.nodeID, peers)
 	g := &gossipTransport{
-		store:   store,
-		peers:   peers,
-		secret:  secret,
-		conns:   make(map[string]*peerConn),
-		inbound: make(map[net.Conn]struct{}),
-		done:    make(chan struct{}),
-		logger:  slog.Default(),
+		store:      store,
+		peers:      parsed,
+		memberHash: memberHash(members),
+		secret:     secret,
+		conns:      make(map[string]*peerConn),
+		inbound:    make(map[net.Conn]struct{}),
+		done:       make(chan struct{}),
+		logger:     slog.Default(),
 	}
 	if secret == "" {
 		g.logger.Warn("gossip: running WITHOUT authentication — any host that can reach " +
@@ -340,6 +344,11 @@ func (g *gossipTransport) handleInbound(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	if _, err := g.hello(conn, ""); err != nil {
+		g.logger.Error("gossip: rejecting inbound peer", "remote", conn.RemoteAddr(), "error", err)
+		_ = conn.Close()
+		return
+	}
 	if !g.trackInbound(conn) { // transport already stopped
 		_ = conn.Close()
 		return
@@ -370,12 +379,13 @@ func (g *gossipTransport) untrackInbound(conn net.Conn) {
 
 // connectToPeers establishes and maintains outbound connections to known peers.
 func (g *gossipTransport) connectToPeers() {
-	for _, peer := range g.peers {
-		go g.maintainConn(peer)
+	for _, p := range g.peers {
+		go g.maintainConn(p)
 	}
 }
 
-func (g *gossipTransport) maintainConn(addr string) {
+func (g *gossipTransport) maintainConn(p peer) {
+	addr := p.addr
 	for {
 		select {
 		case <-g.done:
@@ -400,12 +410,24 @@ func (g *gossipTransport) maintainConn(addr string) {
 			continue
 		}
 
+		peerID, err := g.hello(conn, p.id)
+		if err != nil {
+			// Misconfiguration, not a blip: log loudly, retry slowly.
+			g.logger.Error("gossip: refusing peer", "addr", addr, "error", err)
+			_ = conn.Close()
+			if !g.sleepUnlessDone(30 * time.Second) {
+				return
+			}
+			continue
+		}
+
 		pc := newPeerConn(conn, g.logger, g.store.catchUpState())
+		pc.nodeID = peerID
 		g.mu.Lock()
 		g.conns[addr] = pc
 		g.mu.Unlock()
 
-		g.logger.Info("gossip: connected to peer", "addr", addr)
+		g.logger.Info("gossip: connected to peer", "addr", addr, "node", peerID)
 		g.readLoop(conn) // blocks until connection closes
 		pc.close()       // stop the writer goroutine for the dead connection
 

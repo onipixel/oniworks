@@ -20,18 +20,33 @@ suits anything larger, mixed platforms, or when you already run Redis.
 
 ## Option A — Gossip cluster (no external services)
 
-Each node lists its peers and shares a secret. Peering is directional — for
-full mesh, every node should list every other node:
+Each node lists its peers as `"<nodeID>@<host:port>"` and shares a secret.
+Peering is directional: for a full mesh, every node lists every other node.
+The easiest setup is one identical list on every node, self included (a node
+skips its own entry), with only `NodeID` differing:
 
 ```go
+var cluster = []string{
+    "node-1@10.0.0.1:7946",
+    "node-2@10.0.0.2:7946",
+    "node-3@10.0.0.3:7946",
+}
+
 mem := memory.New(memory.Options{
-    NodeID:       "node-1",
+    NodeID:       os.Getenv("NODE_ID"), // "node-1" on the first machine, ...
     BindAddr:     "0.0.0.0:7946",
-    Peers:        []string{"10.0.0.2:7946", "10.0.0.3:7946"},
+    Peers:        cluster,
     GossipSecret: os.Getenv("GOSSIP_SECRET"), // unauthenticated (with a loud warning) if empty
 })
 hub := realtime.New(realtime.Options{Memory: mem})
 ```
+
+On connect, after authentication, nodes exchange IDs and refuse the link (with
+an error in the log) when two nodes share a `NodeID`, when the node answering
+an address isn't the one configured for it, or when their member lists
+differ. A misconfigured node is kept out instead of corrupting data. Plain
+`"host:port"` entries still work, but they skip the address check and can't
+be used for coordination (cluster locks and CAS, coming next).
 
 What you get:
 
