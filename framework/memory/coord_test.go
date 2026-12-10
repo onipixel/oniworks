@@ -105,11 +105,23 @@ func (c *coordCluster) stop(i int) {
 func (c *coordCluster) leader() int {
 	c.t.Helper()
 	var found int
-	waitFor(c.t, "a single leader", func() bool {
-		n := 0
+	// Every running node must know the leader too: one that hasn't heard its
+	// first heartbeat yet answers a call with ErrNoQuorum.
+	waitFor(c.t, "a single leader that every node knows", func() bool {
+		n, lead := 0, uint64(0)
 		for i, s := range c.stores {
 			if s != nil && s.coord.isLeader() {
-				found, n = i, n+1
+				found, n, lead = i, n+1, s.coord.self
+			}
+		}
+		for _, s := range c.stores {
+			if s != nil {
+				s.coord.mu.Lock()
+				known := s.coord.leader
+				s.coord.mu.Unlock()
+				if known != lead {
+					return false
+				}
 			}
 		}
 		return n == 1
