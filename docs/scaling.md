@@ -49,6 +49,18 @@ differ. A misconfigured node is kept out instead of corrupting data. Plain
 `"host:port"` entries still work, but they skip the address check and can't
 be used for coordination.
 
+The peer list is also who may connect. A node hangs up, before the handshake,
+on any connection that does not come from an address its `Peers` entries
+resolve to, and with IDs it refuses a node whose own ID is not on the list.
+If nodes reach each other through NAT or a proxy, list the address the other
+nodes see.
+
+Treat the cluster port as private all the same. The secret is checked when a
+link is set up, but the traffic on it afterwards is neither encrypted nor
+signed, and whoever controls a link controls the store: sessions, the queue
+and realtime broadcasts ride on it. Keep it on a private network or a VPN,
+and use a long random secret.
+
 With IDs on every entry, the nodes also run a consensus log (Raft) for
 coordinated operations: cluster-wide locks and compare-and-swap, the next
 release's API. It lives in `Options.DataDir` (default

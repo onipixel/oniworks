@@ -28,6 +28,10 @@ All notable changes to OniWorks are documented here.
   `oni secrets …` group aliases (use `oni make:*` / `oni secrets:*`).
 - **CLI** — `oni key:generate` refuses to replace an existing `APP_KEY` without
   `--force`; `oni make:*` refuses to overwrite files.
+- **Cluster port** — a node accepts cluster connections only from the addresses its
+  `Peers` entries resolve to, and with node IDs only from a node whose ID is listed.
+  Nodes that reach each other through NAT or a proxy must list the address the other
+  nodes see. A node with no peers listed still accepts anyone.
 
 ### Added
 

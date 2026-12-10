@@ -30,6 +30,11 @@ type Options struct {
 	// address configured for another node, or (when every entry has an ID)
 	// has a different member list. An entry with this node's own ID is
 	// skipped, so all nodes can share one list.
+	//
+	// The list is also who may connect: a node accepts cluster connections
+	// only from the addresses these entries resolve to, and (with IDs) only
+	// from a node whose ID is listed. If peers reach each other through NAT
+	// or a proxy, list the address the other nodes see.
 	// Example: []string{"node-2@10.0.0.2:7946", "node-3@10.0.0.3:7946"}
 	Peers []string
 

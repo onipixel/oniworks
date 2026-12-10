@@ -44,7 +44,7 @@ its timeout and failure rules live.
 | Adapter | Timeouts and limits | On failure |
 |---|---|---|
 | Database | `DefaultConfig`: 25 open, 5 idle connections, 5-minute lifetime. No connect timeout, and `Open` does not ping | Errors surface on the first query. No retry |
-| Gossip | Dial 5 s; handshake 10 s; write 5 s; frame limit 8 MiB | A peer that stops reading is dropped and re-dialed with backoff from 100 ms to 5 s. A rejected peer (wrong secret, wrong member list) is retried after a longer pause. An empty secret runs unauthenticated with a logged warning |
+| Gossip | Dial 5 s; handshake 10 s; write 5 s; frame limit 8 MiB. Connections are accepted only from listed peers' addresses and, with IDs, listed node IDs | A peer that stops reading is dropped and re-dialed with backoff from 100 ms to 5 s. A rejected peer (wrong secret, wrong member list) is retried after a longer pause. An empty secret runs unauthenticated with a logged warning |
 | Coordination (locks, CAS, shared queue) | Consensus tick 100 ms; one command at most 4 MiB (`ErrTooLarge`) | Without a majority, calls fail with `ErrNoQuorum`. A call forwarded to a leader that dies waits for its context deadline, so pass one |
 | Redis transport for Oni Memory | Library defaults | An invalid URL is logged and the store runs without sync. No catch-up after a reconnect |
 | Redis queue | Visibility timeout 10 minutes (`DefaultVisibility`) | A job not acknowledged in time is delivered again |

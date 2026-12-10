@@ -65,9 +65,15 @@ type gossipTransport struct {
 	store      *Store
 	peers      []peer
 	memberHash [32]byte // zero for a gossip-only cluster (see parsePeers)
+	members    []string // node IDs that may join; nil for a gossip-only cluster
 	secret     string
-	conns      map[string]*peerConn
-	mu         sync.RWMutex
+	// peerIPs caches the addresses the configured peers resolve to: the only
+	// sources an inbound connection may come from (see allowedSource).
+	srcMu     sync.Mutex
+	peerIPs   map[string]bool
+	peerIPsAt time.Time
+	conns     map[string]*peerConn
+	mu        sync.RWMutex
 	// listener is created synchronously in newGossipTransport (before any
 	// transport goroutine starts), so stop can read it without a data race.
 	listener net.Listener
@@ -260,6 +266,7 @@ func newGossipTransport(store *Store, bindAddr string, peers []string, secret st
 		store:      store,
 		peers:      parsed,
 		memberHash: memberHash(members),
+		members:    members,
 		secret:     secret,
 		conns:      make(map[string]*peerConn),
 		inbound:    make(map[net.Conn]struct{}),
@@ -384,6 +391,13 @@ func (g *gossipTransport) acceptLoop(ln net.Listener) {
 // The connection is tracked so stop can close it (unblocking this readLoop);
 // otherwise inbound readLoops leaked across shutdown.
 func (g *gossipTransport) handleInbound(conn net.Conn) {
+	if !g.allowedSource(conn.RemoteAddr()) {
+		g.logger.Warn("gossip: rejecting a connection from an address that is not a listed peer "+
+			"(if peers reach this node through NAT or a proxy, list the address this node sees)",
+			"remote", conn.RemoteAddr())
+		_ = conn.Close()
+		return
+	}
 	if err := g.handshake(conn, false); err != nil {
 		g.logger.Warn("gossip: rejecting inbound peer", "remote", conn.RemoteAddr(), "error", err)
 		_ = conn.Close()

@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net"
@@ -98,6 +99,60 @@ func (g *gossipTransport) hello(conn net.Conn, expectID string) (string, error) 
 		return "", fmt.Errorf("gossip: hello: address is configured for node %q but %q answered", expectID, peerID)
 	case peerHash != g.memberHash:
 		return "", fmt.Errorf("gossip: hello: node %q has a different member list; every node needs the same Peers IDs", peerID)
+	case g.members != nil && !slices.Contains(g.members, peerID):
+		return "", fmt.Errorf("gossip: hello: node %q is not in the member list", peerID)
 	}
 	return peerID, nil
+}
+
+// allowedSource reports whether an inbound connection comes from the address
+// of a listed peer. The cluster port accepts nobody else: the handshake
+// proves a peer knows the secret, this proves it is where a member should be,
+// and it is the only barrier when no secret is set. A node with no peers has
+// no list to enforce.
+//
+// Peer hosts are resolved once and cached. An unknown source triggers a fresh
+// lookup (a peer's address may have changed), at most once every 5 seconds so
+// strangers can't make this node hammer DNS.
+func (g *gossipTransport) allowedSource(addr net.Addr) bool {
+	if len(g.peers) == 0 {
+		return true
+	}
+	tcp, ok := addr.(*net.TCPAddr)
+	if !ok {
+		return false
+	}
+	src := tcp.IP.String()
+	g.srcMu.Lock()
+	defer g.srcMu.Unlock()
+	if g.peerIPs[src] {
+		return true
+	}
+	if !g.peerIPsAt.IsZero() && time.Since(g.peerIPsAt) < 5*time.Second {
+		return false
+	}
+	g.peerIPs, g.peerIPsAt = resolvePeerIPs(g.peers), time.Now()
+	return g.peerIPs[src]
+}
+
+// resolvePeerIPs returns every IP the peers' hosts resolve to.
+func resolvePeerIPs(peers []peer) map[string]bool {
+	ips := map[string]bool{}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for _, p := range peers {
+		host, _, err := net.SplitHostPort(p.addr)
+		if err != nil {
+			continue
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			ips[ip.String()] = true
+			continue
+		}
+		found, _ := net.DefaultResolver.LookupIPAddr(ctx, host)
+		for _, a := range found {
+			ips[a.IP.String()] = true
+		}
+	}
+	return ips
 }
