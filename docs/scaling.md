@@ -11,7 +11,7 @@ the two supported topologies and what changes in each subsystem.
 | Oni Memory (KV + pub/sub) | in-process | built-in gossip cluster | `memory.Options{RedisURL}` |
 | Realtime broadcasts | in-process | rides on the store's transport | rides on the store's transport |
 | Sessions | `drivers.NewOniMemory(mem)` | `drivers.NewOniMemory(mem)` — shared, no sticky LB | `drivers.NewRedis(url)` — shared, no sticky LB |
-| Queue | `drivers.NewMemory()` (per-node) | — | `drivers.NewRedis(url)` — shared, at-least-once |
+| Queue | `drivers.NewMemory()` (per-node) | `drivers.NewOniMemory(mem)` — shared, at-least-once (needs `id@addr` peers) | `drivers.NewRedis(url)` — shared, at-least-once |
 | Rate limiting | per-node windows | per-node windows | per-node windows (shared limiter is a roadmap item) |
 | Locks / CAS | `mem.Lock`, `mem.CompareAndSwapCtx` (local) | same API, through the consensus log (needs `id@addr` peers) | not available (no consensus log) |
 | Scheduler | runs every job | `sched.WithLock(mem.SchedulerLock())` | one node, or `WithLock` (SET NX PX) |
@@ -92,6 +92,18 @@ Limits to respect:
   down, they return `ErrNoQuorum` rather than guess. Everything else keeps
   working. The plain `CompareAndSwap` stays node-local by design (it can't
   report a missing majority); use `CompareAndSwapCtx` across nodes.
+- The **Oni Memory queue driver** (`queuedrivers.NewOniMemory(mem)`) gives
+  all nodes one shared queue through the consensus log: each job goes to
+  exactly one worker cluster-wide, attempts are counted inside `Pop` (a job
+  that keeps crashing its worker is dead-lettered after `MaxAttempts`), and a
+  reservation not settled within its visibility timeout comes back. Each
+  reservation carries a token, so a worker that overran its timeout gets
+  `memory.ErrReservationLost` from `Ack` instead of clearing the next
+  worker's reservation. Idle polling stays local; only a `Pop` that sees a
+  ready job pays for a consensus round. Limit: the backlog lives in the
+  coordination snapshot, and snapshots above 8 MiB can't be sent to a
+  lagging node yet (roughly 16k queued jobs of 500 bytes); keep backlogs
+  below that until snapshot chunking lands.
 - After the leader dies, a call that was forwarded to it waits out its context
   deadline before the caller can retry on the new leader; keep lease TTLs
   comfortably above your call timeouts.

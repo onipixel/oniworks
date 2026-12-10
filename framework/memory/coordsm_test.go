@@ -99,3 +99,36 @@ func TestCoordSMRestoreRestartsDeadlines(t *testing.T) {
 		t.Fatalf("restored lock: %+v", e)
 	}
 }
+
+// TestCoordSMQueueSnapshot: queues survive a snapshot round trip (how a
+// lagging node catches up), and an in-flight reservation still comes back
+// after its timeout on the restored side.
+func TestCoordSMQueueSnapshot(t *testing.T) {
+	a := newCoordSM()
+	now := time.Now()
+	smRun(t, a, 1, coordCmd{Op: opQPush, Key: "q", ID: "j1", Data: []byte("1"), At: now})
+	smRun(t, a, 2, coordCmd{Op: opQPush, Key: "q", ID: "j2", Data: []byte("2"), At: now})
+	pop := smRun(t, a, 3, coordCmd{Op: opQPop, Key: "q", At: now, Vis: 30 * time.Millisecond})
+	if pop.Item == nil || pop.Item.ID != "j1" || pop.Item.Attempts != 1 || pop.Item.Token != 3 {
+		t.Fatalf("pop: %+v", pop.Item)
+	}
+	b := newCoordSM()
+	b.restore(a.snapshot())
+	if !b.queueReady("q", now) {
+		t.Fatal("restored queue lost its ready job")
+	}
+	time.Sleep(50 * time.Millisecond)
+	cmds := b.expired(time.Now())
+	if len(cmds) != 1 || cmds[0].Op != opQReap || cmds[0].ID != "j1" || cmds[0].Token != 3 {
+		t.Fatalf("restored reservation didn't come due for reaping: %+v", cmds)
+	}
+	smRun(t, b, 4, cmds[0])
+	// A reaped job is available at once, so it goes ahead of j2.
+	again := smRun(t, b, 5, coordCmd{Op: opQPop, Key: "q", At: time.Now(), Vis: time.Minute})
+	if again.Item == nil || again.Item.ID != "j1" || again.Item.Attempts != 2 {
+		t.Fatalf("reaped job after restore: %+v (want j1, attempts 2)", again.Item)
+	}
+	if next := smRun(t, b, 6, coordCmd{Op: opQPop, Key: "q", At: time.Now(), Vis: time.Minute}); next.Item == nil || next.Item.ID != "j2" {
+		t.Fatalf("then j2: %+v", next.Item)
+	}
+}

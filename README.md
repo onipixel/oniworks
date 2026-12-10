@@ -36,7 +36,7 @@ Most Go web libraries give you routing and leave the rest to you. OniWorks gives
 | Request validation (`c.Validate()`, custom messages) | ✅ |
 | WebSocket realtime (Oni Socket) — multi-node verified | ✅ |
 | Distributed in-memory store (Oni Memory) — gossip or Redis sync | ✅ |
-| Queue + background jobs (at-least-once, memory + Redis) | ✅ |
+| Queue + background jobs (at-least-once; shared across nodes via Oni Memory, Redis optional) | ✅ |
 | Scheduler / cron — one run per tick across nodes (`WithLock`) | ✅ |
 | Sessions — Oni Memory driver shared across nodes (no sticky LB), Redis optional | ✅ |
 | Mail / SMTP | ✅ |

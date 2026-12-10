@@ -225,3 +225,83 @@ func (l *localCoord) close() {
 	l.once.Do(func() { close(l.stop) }) // Shutdown may run twice (signal + explicit)
 	<-l.done
 }
+
+// ─────────────────────────── queues ───────────────────────────────────
+
+// ErrReservationLost: a queue job's reservation ended before Ack, Release or
+// Dead (its visibility timeout passed and it was handed to another worker),
+// so this worker's outcome is not recorded. The job ran (or is running)
+// twice: handlers must be idempotent, as with any at-least-once queue.
+var ErrReservationLost = errors.New("memory: queue reservation lost (visibility timeout passed)")
+
+// QueueJob is a job reserved by QueuePop. Token identifies the reservation.
+type QueueJob struct {
+	ID       string
+	Data     []byte
+	Attempts int // including this delivery
+	Token    uint64
+}
+
+// QueuePush adds a job (ID unique per queue) that becomes available at at.
+// Pushing an ID that is already queued or reserved is a no-op, so a push
+// retried after an ambiguous timeout can't duplicate the job. These are the
+// primitives of the queue driver (queue/drivers.NewOniMemory); most apps use
+// that instead.
+func (s *Store) QueuePush(ctx context.Context, queue, id string, data []byte, at time.Time) error {
+	_, err := s.runCmd(ctx, coordCmd{Op: opQPush, Key: queue, ID: id, Data: data, At: at})
+	return err
+}
+
+// QueuePop reserves the next available job for vis, counting the attempt.
+// It returns nil when nothing is available. If the reservation isn't settled
+// (QueueAck, QueueRelease, QueueDead) within vis, the job becomes available
+// again with its attempt count kept.
+func (s *Store) QueuePop(ctx context.Context, queue string, vis time.Duration) (*QueueJob, error) {
+	now := time.Now()
+	if !s.csm.queueReady(queue, now) {
+		return nil, nil // nothing locally visible: skip a consensus round
+	}
+	r, err := s.runCmd(ctx, coordCmd{Op: opQPop, Key: queue, At: now, Vis: vis})
+	if err != nil || r.Item == nil {
+		return nil, err
+	}
+	return &QueueJob{ID: r.Item.ID, Data: r.Item.Data, Attempts: r.Item.Attempts, Token: r.Item.Token}, nil
+}
+
+// QueueAck finishes a reserved job.
+func (s *Store) QueueAck(ctx context.Context, queue string, j *QueueJob) error {
+	return s.settle(ctx, coordCmd{Op: opQAck, Key: queue, ID: j.ID, Token: j.Token})
+}
+
+// QueueRelease puts a reserved job back, available at at, storing data and
+// attempts (a caller may give an attempt back).
+func (s *Store) QueueRelease(ctx context.Context, queue string, j *QueueJob, data []byte, attempts int, at time.Time) error {
+	return s.settle(ctx, coordCmd{Op: opQRelease, Key: queue, ID: j.ID, Token: j.Token, Data: data, Attempts: attempts, At: at})
+}
+
+// QueueDead moves a reserved job to the queue's dead-letter list (the newest
+// 10,000 are kept).
+func (s *Store) QueueDead(ctx context.Context, queue string, j *QueueJob, data []byte) error {
+	return s.settle(ctx, coordCmd{Op: opQDead, Key: queue, ID: j.ID, Token: j.Token, Data: data})
+}
+
+// QueueDeadLetters returns the queue's dead-lettered job data, oldest first,
+// from this node's (possibly slightly behind) state.
+func (s *Store) QueueDeadLetters(queue string) [][]byte {
+	var out [][]byte
+	for _, it := range s.csm.deadLetters(queue) {
+		out = append(out, it.Data)
+	}
+	return out
+}
+
+func (s *Store) settle(ctx context.Context, c coordCmd) error {
+	r, err := s.runCmd(ctx, c)
+	if err != nil {
+		return err
+	}
+	if !r.OK {
+		return ErrReservationLost
+	}
+	return nil
+}

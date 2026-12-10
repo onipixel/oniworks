@@ -1,4 +1,5 @@
-// Package queue provides a lightweight job queue with in-memory and Redis drivers.
+// Package queue provides a lightweight job queue with in-memory, Oni Memory
+// (shared across a cluster) and Redis drivers.
 // Jobs are dispatched, stored in the driver, and processed by workers.
 // Dead-letter handling and exponential back-off retries are built in.
 package queue
