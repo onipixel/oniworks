@@ -44,12 +44,18 @@ type coordinator struct {
 	tick   time.Duration
 	init   raft.Snapshot // the WAL's snapshot, restored by start
 
-	mu      sync.Mutex
-	waiters map[reqID]chan struct{}
-	leader  uint64 // last known leader, read by callers (under mu)
-	snapAt  uint64 // last compaction index, for status (under mu)
-	nextReq uint64
-	nonce   uint64 // random per process: request IDs never repeat across restarts
+	readc chan readWait
+
+	mu             sync.Mutex
+	waiters        map[reqID]chan any // proposer waiting for its command's result
+	reads          map[string]readWait
+	applied        uint64 // last applied index, under mu
+	appliedWaiters []appliedWait
+	expiring       map[string]time.Time // expire commands proposed, by key+arming (loop only)
+	leader         uint64               // last known leader, read by callers (under mu)
+	snapAt         uint64               // last compaction index, for status (under mu)
+	nextReq        uint64
+	nonce          uint64 // random per process: request IDs never repeat across restarts
 
 	sm           coordStateMachine
 	compactEvery uint64 // applied entries between snapshots
@@ -59,21 +65,25 @@ type coordinator struct {
 // committed command, in log order, on every node; snapshot and restore
 // serialize it for log compaction and for followers that fall behind.
 type coordStateMachine interface {
-	apply(cmd []byte)
+	apply(index uint64, cmd []byte) any // result handed to the proposer
 	snapshot() []byte
 	restore(data []byte)
 }
 
-// nopStateMachine stands in until the coordinated operations exist.
-type nopStateMachine struct{}
-
-func (nopStateMachine) apply([]byte)     {}
-func (nopStateMachine) snapshot() []byte { return nil }
-func (nopStateMachine) restore([]byte)   {}
-
 type proposal struct {
 	data []byte
 	errc chan error
+}
+
+type readWait struct {
+	ctx  string
+	errc chan error
+	idx  chan uint64
+}
+
+type appliedWait struct {
+	idx uint64
+	ch  chan struct{}
 }
 
 // reqID identifies a proposal cluster-wide: proposing node, process nonce,
@@ -95,14 +105,15 @@ func raftID(nodeID string) uint64 {
 // newCoordinator opens the WAL in dir and builds the Raft node for members.
 func newCoordinator(s *Store, g *gossipTransport, members []string, dir string, tick time.Duration, sm coordStateMachine) (*coordinator, error) {
 	if sm == nil {
-		sm = nopStateMachine{}
+		sm = newCoordSM()
 	}
 	c := &coordinator{
 		store: s, g: g, logger: slog.Default(),
 		ids: map[string]uint64{}, names: map[uint64]string{},
 		recvc: make(chan gossipMsg, 4096), propc: make(chan proposal),
 		stopc: make(chan struct{}), donec: make(chan struct{}), failed: make(chan struct{}),
-		tick: tick, waiters: map[reqID]chan struct{}{}, compactEvery: 10000, sm: sm,
+		tick: tick, waiters: map[reqID]chan any{}, compactEvery: 10000, sm: sm,
+		readc: make(chan readWait), reads: map[string]readWait{}, expiring: map[string]time.Time{},
 	}
 	if c.tick <= 0 {
 		c.tick = defaultCoordTick
@@ -175,10 +186,20 @@ func (c *coordinator) run() {
 			return
 		case <-t.C:
 			c.r.Tick()
+			c.proposeExpiries()
 		case m := <-c.recvc:
 			c.handle(m)
 		case p := <-c.propc:
 			p.errc <- c.propose(p.data)
+		case rw := <-c.readc:
+			if err := c.r.ReadIndex([]byte(rw.ctx)); err != nil {
+				rw.errc <- ErrNoQuorum
+			} else {
+				c.mu.Lock()
+				c.reads[rw.ctx] = rw
+				c.mu.Unlock()
+				rw.errc <- nil
+			}
 		}
 		if err := c.processReady(); err != nil {
 			// A failed disk write leaves the WAL in an unknown state:
@@ -238,11 +259,28 @@ func (c *coordinator) processReady() error {
 		for _, e := range rd.CommittedEntries {
 			c.applyEntry(e)
 		}
+		c.mu.Lock()
+		for _, rs := range rd.ReadStates {
+			if rw, ok := c.reads[string(rs.Context)]; ok {
+				delete(c.reads, string(rs.Context))
+				rw.idx <- rs.Index
+			}
+		}
+		c.mu.Unlock()
 		c.r.Advance(rd) // 4.
 	}
 	st := c.r.Status()
 	c.mu.Lock()
-	c.leader, c.snapAt = st.Lead, c.snapIndex()
+	c.leader, c.snapAt, c.applied = st.Lead, c.snapIndex(), st.Applied
+	kept := c.appliedWaiters[:0]
+	for _, w := range c.appliedWaiters {
+		if w.idx <= c.applied {
+			close(w.ch)
+		} else {
+			kept = append(kept, w)
+		}
+	}
+	c.appliedWaiters = kept
 	c.mu.Unlock()
 	return c.maybeCompact(st.Applied)
 }
@@ -253,10 +291,10 @@ func (c *coordinator) applyEntry(e raft.Entry) {
 	}
 	var id reqID
 	copy(id[:], e.Data)
-	c.sm.apply(e.Data[len(id):])
+	res := c.sm.apply(e.Index, e.Data[len(id):])
 	c.mu.Lock()
 	if w, ok := c.waiters[id]; ok {
-		close(w)
+		w <- res
 		delete(c.waiters, id)
 	}
 	c.mu.Unlock()
@@ -293,17 +331,25 @@ func (c *coordinator) failWaiters() {
 	}
 }
 
-// Propose submits cmd and waits until it is applied on this node (and so
-// committed cluster-wide). ctx bounds the wait: on expiry the command may
-// still be applied later; callers needing exactly-once make cmd idempotent.
-func (c *coordinator) Propose(ctx context.Context, cmd []byte) error {
+// newReqID returns a cluster-unique request ID.
+func (c *coordinator) newReqID() reqID {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.nextReq++
 	var id reqID
 	binary.BigEndian.PutUint64(id[0:8], c.self)
 	binary.BigEndian.PutUint64(id[8:16], c.nonce)
 	binary.BigEndian.PutUint64(id[16:24], c.nextReq)
-	done := make(chan struct{})
+	return id
+}
+
+// Propose submits cmd and waits until it is applied on this node (and so
+// committed cluster-wide), returning the state machine's result. ctx bounds
+// the wait: on expiry the command may still be applied later.
+func (c *coordinator) Propose(ctx context.Context, cmd []byte) (any, error) {
+	id := c.newReqID()
+	done := make(chan any, 1)
+	c.mu.Lock()
 	c.waiters[id] = done
 	c.mu.Unlock()
 	defer func() {
@@ -316,29 +362,109 @@ func (c *coordinator) Propose(ctx context.Context, cmd []byte) error {
 	select {
 	case c.propc <- p:
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
 	case <-c.failed:
-		return ErrNoQuorum
+		return nil, ErrNoQuorum
 	case <-c.donec:
-		return ErrNoQuorum
+		return nil, ErrNoQuorum
 	}
 	if err := <-p.errc; err != nil {
-		return err
+		return nil, err
 	}
 	select {
-	case <-done:
+	case res := <-done:
 		select {
 		case <-c.failed:
-			return ErrNoQuorum // woken by failWaiters, not applied
+			return nil, ErrNoQuorum // woken by failWaiters, not applied
 		default:
-			return nil
+			return res, nil
 		}
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.failed:
+		return nil, ErrNoQuorum
+	case <-c.donec:
+		return nil, ErrNoQuorum
+	}
+}
+
+// Read waits until this node's state machine reflects every write committed
+// before the call (ReadIndex), then the caller can read it: linearizable.
+func (c *coordinator) Read(ctx context.Context) error {
+	id := c.newReqID()
+	rw := readWait{ctx: string(id[:]), errc: make(chan error, 1), idx: make(chan uint64, 1)}
+	defer func() {
+		c.mu.Lock()
+		delete(c.reads, rw.ctx)
+		c.mu.Unlock()
+	}()
+	select {
+	case c.readc <- rw:
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.failed:
 		return ErrNoQuorum
 	case <-c.donec:
 		return ErrNoQuorum
+	}
+	if err := <-rw.errc; err != nil {
+		return err
+	}
+	var index uint64
+	select {
+	case index = <-rw.idx:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.failed:
+		return ErrNoQuorum
+	case <-c.donec:
+		return ErrNoQuorum
+	}
+	c.mu.Lock()
+	if c.applied >= index {
+		c.mu.Unlock()
+		return nil
+	}
+	w := appliedWait{idx: index, ch: make(chan struct{})}
+	c.appliedWaiters = append(c.appliedWaiters, w)
+	c.mu.Unlock()
+	select {
+	case <-w.ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.donec:
+		return ErrNoQuorum
+	}
+}
+
+// proposeExpiries runs on the loop each tick: the leader turns its passed
+// local deadlines into expire commands (re-proposing one not yet applied
+// after a second, in case the proposal was lost).
+func (c *coordinator) proposeExpiries() {
+	sm, ok := c.sm.(interface{ expired(time.Time) []coordCmd })
+	if !ok || !c.r.IsLeader() {
+		return
+	}
+	now := time.Now()
+	for _, cmd := range sm.expired(now) {
+		key := fmt.Sprintf("%s\x00%d", cmd.Key, cmd.Token) // per arming
+		if at, ok := c.expiring[key]; ok && now.Sub(at) < time.Second {
+			continue
+		}
+		data, err := encodeCmd(cmd)
+		if err != nil {
+			continue
+		}
+		id := c.newReqID()
+		if c.r.Propose(append(id[:], data...)) == nil {
+			c.expiring[key] = now
+		}
+	}
+	for k, at := range c.expiring {
+		if now.Sub(at) > time.Minute {
+			delete(c.expiring, k)
+		}
 	}
 }
 

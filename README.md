@@ -319,7 +319,7 @@ mem := memory.New(memory.Options{
 
 mem.Set("session:abc", data, 2*time.Hour)
 mem.Incr("page:views")                          // atomic counter
-mem.CompareAndSwap("lock", nil, "held", 30*time.Second)
+lease, err := mem.Lock(ctx, "job:billing", 30*time.Second) // cluster-wide, fencing token: lease.Token()
 
 cancel := mem.Subscribe("orders.*", func(topic string, payload any) {
     // fan-out pub/sub — ~20M effective messages/sec

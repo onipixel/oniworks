@@ -1,6 +1,14 @@
 # Design: cluster-wide CAS, locks and leases in Oni Memory
 
-Status: **accepted (decisions in §13)** · Step 3 of the "Oni Memory replaces Redis" plan ·
+Status: **implemented** (phases 1–5 on main). Changes from this draft made
+during implementation: CAS compares versions only (`CompareAndSwapCtx(ctx,
+key, expectVersion, value, ttl)`; comparing arbitrary decoded values was
+fragile); `CDelete` was added; a store syncing without node IDs returns
+`ErrNotClustered`; a renew keeps the fencing token but re-arms the TTL with a
+new "armed" index, and expire commands carry the arming they end, so an
+expiry proposed just before a renew can't free the renewed lease; CAS never
+overwrites a held lock. Remaining: chunked `MsgSnap` (snapshots above 8 MiB),
+the step-5 chaos test on real processes. · Step 3 of the "Oni Memory replaces Redis" plan ·
 Depends on: gossip transport, cluster counters, catch-up (all on `main`).
 
 ## 1. Goal

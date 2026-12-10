@@ -18,7 +18,12 @@ type logSM struct {
 	restores int
 }
 
-func (l *logSM) apply(cmd []byte) { l.mu.Lock(); l.log = append(l.log, string(cmd)); l.mu.Unlock() }
+func (l *logSM) apply(_ uint64, cmd []byte) any {
+	l.mu.Lock()
+	l.log = append(l.log, string(cmd))
+	l.mu.Unlock()
+	return nil
+}
 func (l *logSM) snapshot() []byte {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -45,10 +50,15 @@ type coordCluster struct {
 	stores  []*Store
 	sms     []*logSM
 	compact uint64
+	realSM  bool // run the real lock/CAS state machine instead of logSM
 }
 
 func newCoordCluster(t *testing.T, n int, compact uint64) *coordCluster {
-	c := &coordCluster{t: t, compact: compact}
+	return newCoordClusterSM(t, n, compact, false)
+}
+
+func newCoordClusterSM(t *testing.T, n int, compact uint64, realSM bool) *coordCluster {
+	c := &coordCluster{t: t, compact: compact, realSM: realSM}
 	for i := range n {
 		c.ids = append(c.ids, fmt.Sprintf("c%d", i+1))
 		c.addrs = append(c.addrs, freeLoopbackAddr(t))
@@ -71,9 +81,13 @@ func newCoordCluster(t *testing.T, n int, compact uint64) *coordCluster {
 
 func (c *coordCluster) start(i int) {
 	c.sms[i] = &logSM{}
+	var sm coordStateMachine = c.sms[i]
+	if c.realSM {
+		sm = nil
+	}
 	c.stores[i] = New(Options{
 		NodeID: c.ids[i], BindAddr: c.addrs[i], Peers: c.peers, GossipSecret: "s",
-		DataDir: c.dirs[i], coordTick: 5 * time.Millisecond, coordSM: c.sms[i], coordSnap: c.compact,
+		DataDir: c.dirs[i], coordTick: 5 * time.Millisecond, coordSM: sm, coordSnap: c.compact,
 	})
 	if c.stores[i].coord == nil {
 		c.t.Fatalf("node %s started without coordination", c.ids[i])
@@ -106,7 +120,8 @@ func (c *coordCluster) leader() int {
 func (c *coordCluster) propose(i int, cmd string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return c.stores[i].coord.Propose(ctx, []byte(cmd))
+	_, err := c.stores[i].coord.Propose(ctx, []byte(cmd))
+	return err
 }
 
 // proposeRetry retries like a client would across a leader change.
@@ -231,7 +246,7 @@ func TestCoordNoQuorum(t *testing.T) {
 	start := time.Now()
 	var err error
 	for err == nil && time.Since(start) < 2*time.Second {
-		err = c.stores[0].coord.Propose(ctx, []byte("x")) // may succeed once before the leader steps down
+		_, err = c.stores[0].coord.Propose(ctx, []byte("x")) // may succeed once before the leader steps down
 	}
 	if !errors.Is(err, ErrNoQuorum) && !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Propose without a majority = %v", err)

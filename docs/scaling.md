@@ -13,7 +13,8 @@ the two supported topologies and what changes in each subsystem.
 | Sessions | `drivers.NewOniMemory(mem)` | `drivers.NewOniMemory(mem)` — shared, no sticky LB | `drivers.NewRedis(url)` — shared, no sticky LB |
 | Queue | `drivers.NewMemory()` (per-node) | — | `drivers.NewRedis(url)` — shared, at-least-once |
 | Rate limiting | per-node windows | per-node windows | per-node windows (shared limiter is a roadmap item) |
-| Scheduler | runs every job | run it on one node only | one node, or `WithLock` (SET NX PX) |
+| Locks / CAS | `mem.Lock`, `mem.CompareAndSwapCtx` (local) | same API, through the consensus log (needs `id@addr` peers) | not available (no consensus log) |
+| Scheduler | runs every job | `sched.WithLock(mem.SchedulerLock())` | one node, or `WithLock` (SET NX PX) |
 
 Gossip suits small clusters (2–5 nodes) with no extra infrastructure. Redis
 suits anything larger, mixed platforms, or when you already run Redis.
@@ -66,6 +67,12 @@ What you get:
   reads 2000 everywhere). `Set` or `Delete` resets a counter; if a reset races
   with increments on another node, the reset wins. A counter's TTL is kept by
   `Incr` and can be extended cluster-wide with `Expire`, not removed.
+- **Cluster locks and CAS** — with `id@addr` peers, `mem.Lock` (leases with
+  fencing tokens), `mem.CompareAndSwapCtx` (versioned) and `mem.CGet`
+  (linearizable reads) go through a Raft log: one winner per lock even across
+  partitions, and a lock survives its leader's death. A dead holder's lease
+  frees itself after its TTL; expiry is decided by the leader's monotonic
+  clock and written into the log, so clock skew can't end a lease early.
 - **Catch-up on reconnect** — whenever a link comes up, the dialing node
   streams its full state (values, counters, delete tombstones) before any new
   delta, so a peer that was down or partitioned converges without waiting for
@@ -80,9 +87,14 @@ What you get:
 
 Limits to respect:
 
-- `CompareAndSwap` is still **node-local**: it is not a cluster lock. Cluster
-  CAS and locks (one owner per key, majority rule, leases) are the next item on
-  the roadmap; until then keep locks on one node.
+- Coordinated operations (`Lock`, `CompareAndSwapCtx`, `CGet`, `CDelete`)
+  need a majority: on the minority side of a partition, or with too many nodes
+  down, they return `ErrNoQuorum` rather than guess. Everything else keeps
+  working. The plain `CompareAndSwap` stays node-local by design (it can't
+  report a missing majority); use `CompareAndSwapCtx` across nodes.
+- After the leader dies, a call that was forwarded to it waits out its context
+  deadline before the caller can retry on the new leader; keep lease TTLs
+  comfortably above your call timeouts.
 - Gossip is eventually consistent: reads on a node can lag a write elsewhere
   by the network delay.
 - Delete tombstones live 24 hours (or until the deleted key's own TTL, if

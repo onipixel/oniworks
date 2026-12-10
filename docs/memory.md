@@ -90,6 +90,44 @@ mem := memory.New(memory.Options{
 Counters work the same over Redis. Catch-up does not: Redis pub/sub has no
 per-peer link, so a node only sees writes made while it is connected.
 
+## Locks and Compare-and-Swap
+
+Coordinated keys are correct across the whole cluster: with `id@addr` peers
+they go through a consensus log (see [scaling.md](scaling.md)); on a single
+node they run locally with the same results. They live apart from
+`Set`/`Get` keys.
+
+```go
+// A lock with a lease. It frees itself 30s after the last grant/Renew if the
+// holder dies; ErrLocked if someone else holds it.
+lease, err := mem.Lock(ctx, "billing:nightly", 30*time.Second)
+if errors.Is(err, memory.ErrLocked) {
+    return nil
+}
+defer lease.Unlock(ctx)
+
+// The fencing token only ever increases. Pass it to what the lock protects so
+// a holder that paused past its TTL can't write after a newer holder:
+db.Exec("UPDATE jobs SET ... WHERE fence < $1", lease.Token())
+_ = lease.Renew(ctx, 30*time.Second) // ErrLeaseLost if it already expired
+
+// Versioned compare-and-swap: 0 means "must not exist yet".
+ok, version, err := mem.CompareAndSwapCtx(ctx, "cfg:theme", 0, "dark", 0)
+ok, version, err = mem.CompareAndSwapCtx(ctx, "cfg:theme", version, "light", 0)
+
+// Linearizable read: reflects every write committed anywhere before the call.
+value, version, found, err := mem.CGet(ctx, "cfg:theme")
+
+// One run per scheduled tick across the cluster:
+sched.WithLock(mem.SchedulerLock())
+```
+
+In a cluster these need a majority of nodes and return `memory.ErrNoQuorum`
+otherwise. A store syncing without node IDs (or through Redis) returns
+`memory.ErrNotClustered`: a node-local lock there would protect nothing.
+Values must be gob-encodable (strings, numbers, bools, `time.Time`, slices and
+maps of those, or types you `gob.Register`).
+
 ## Snapshot & Restore
 
 On graceful shutdown, Oni Memory writes a snapshot to `SnapshotPath`. On next startup it restores automatically, including counter state and the node's vector clock (so a restarted cluster node's new writes still win over its old ones). A clustered node skips a snapshot older than 24 hours and catches up from its peers instead:

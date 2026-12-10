@@ -132,6 +132,8 @@ type Store struct {
 	gossip *gossipTransport  // nil in single-node mode
 	redis  *redisSyncAdapter // nil when not configured
 	coord  *coordinator      // nil unless Peers carry node IDs (see Options.Peers)
+	local  *localCoord       // single node: coordinated operations without consensus
+	csm    *coordSM          // the coordination state machine (Lock, CAS, CGet)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -178,6 +180,10 @@ func New(opts Options) *Store {
 	go s.evictLoop()
 
 	// Start cross-node transport
+	s.csm = newCoordSM()
+	if opts.RedisURL == "" && opts.BindAddr == "" {
+		s.local = newLocalCoord(s.csm)
+	}
 	if opts.RedisURL != "" {
 		s.redis = newRedisSyncAdapter(s, opts.RedisURL)
 	} else if opts.BindAddr != "" {
@@ -187,7 +193,11 @@ func New(opts Options) *Store {
 			if dir == "" {
 				dir = defaultDataDir(nodeID)
 			}
-			c, err := newCoordinator(s, s.gossip, members, dir, opts.coordTick, opts.coordSM)
+			sm := coordStateMachine(s.csm)
+			if opts.coordSM != nil {
+				sm = opts.coordSM
+			}
+			c, err := newCoordinator(s, s.gossip, members, dir, opts.coordTick, sm)
 			if err == nil && opts.coordSnap > 0 {
 				c.compactEvery = opts.coordSnap
 			}
@@ -513,6 +523,9 @@ func (s *Store) Shutdown() error {
 	s.cancel()
 	if s.coord != nil {
 		s.coord.stop()
+	}
+	if s.local != nil {
+		s.local.close()
 	}
 	if s.gossip != nil {
 		s.gossip.stop()

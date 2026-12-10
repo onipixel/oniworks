@@ -3,7 +3,11 @@
 //
 // Every process that calls Start runs every job. With several nodes, either
 // run the scheduler on exactly one of them or give it a shared lock with
-// WithLock so each tick runs on one node only. A Redis lock is three lines:
+// WithLock so each tick runs on one node only. With an Oni Memory cluster:
+//
+//	s.WithLock(mem.SchedulerLock())
+//
+// With Redis it is three lines:
 //
 //	s.WithLock(func(ctx context.Context, key string, ttl time.Duration) (bool, error) {
 //		return rdb.SetNX(ctx, "oni:sched:"+key, 1, ttl).Result() // SET NX PX
