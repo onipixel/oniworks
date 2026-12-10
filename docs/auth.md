@@ -128,9 +128,15 @@ func (ctrl *AuthController) Login(c *onihttp.Context) error {
 
 ## Session Authentication (Web)
 
-For traditional server-rendered applications use the session guard:
+For traditional server-rendered applications use the session guard. Store
+sessions in Oni Memory: on one node it is an in-process map, and with a
+clustered memory store every node can serve every session (no sticky load
+balancer):
 
 ```go
+sessions := session.NewManager(drivers.NewOniMemory(mem)) // mem: your *memory.Store
+guard := auth.NewGuard(userProvider, sessions, jwtSecret)
+
 // Login
 user, err := guard.Attempt(ctx, email, password, sess)
 

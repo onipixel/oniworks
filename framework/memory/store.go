@@ -257,6 +257,21 @@ func (s *Store) GetInt64(key string) (int64, bool) {
 	return 0, false
 }
 
+// TTL returns the remaining lifetime of key. ok is false if the key is absent
+// or expired; a key with no expiry returns (0, true).
+func (s *Store) TTL(key string) (ttl time.Duration, ok bool) {
+	s.mu.RLock()
+	e, found := s.data[key]
+	s.mu.RUnlock()
+	if !found || e.expired() {
+		return 0, false
+	}
+	if e.ExpiresAt.IsZero() {
+		return 0, true
+	}
+	return time.Until(e.ExpiresAt), true
+}
+
 // Has reports whether a key exists and is not expired.
 func (s *Store) Has(key string) bool {
 	_, ok := s.Get(key)
@@ -704,12 +719,19 @@ type snapshotEntry struct {
 
 func init() {
 	// Register common types for gob encoding
+	// Register common types for gob encoding: values of any other concrete
+	// type can't cross the gossip link (or a snapshot) until the app calls
+	// gob.Register for it.
 	gob.Register(map[string]any{})
 	gob.Register([]any{})
 	gob.Register(int64(0))
 	gob.Register(float64(0))
 	gob.Register(bool(false))
 	gob.Register("")
+	gob.Register(int(0))
+	gob.Register([]string{})
+	gob.Register(map[string]string{})
+	gob.Register(time.Time{})
 }
 
 func (s *Store) saveSnapshot() error {

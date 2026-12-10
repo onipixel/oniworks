@@ -10,7 +10,7 @@ the two supported topologies and what changes in each subsystem.
 |---|---|---|---|
 | Oni Memory (KV + pub/sub) | in-process | built-in gossip cluster | `memory.Options{RedisURL}` |
 | Realtime broadcasts | in-process | rides on the store's transport | rides on the store's transport |
-| Sessions | `drivers.NewMemoryStore()` + sticky LB | sticky LB required | `drivers.NewRedis(url)` — no stickiness needed |
+| Sessions | `drivers.NewOniMemory(mem)` | `drivers.NewOniMemory(mem)` — shared, no sticky LB | `drivers.NewRedis(url)` — shared, no sticky LB |
 | Queue | `drivers.NewMemory()` (per-node) | — | `drivers.NewRedis(url)` — shared, at-least-once |
 | Rate limiting | per-node windows | per-node windows | per-node windows (shared limiter is a roadmap item) |
 | Scheduler | runs every job | run it on one node only | one node, or `WithLock` (SET NX PX) |
@@ -70,8 +70,14 @@ Limits to respect:
 - Catch-up sends the full state on every reconnect; it is sized for the
   thousands-to-tens-of-thousands of keys a session/presence/counter workload
   holds, not for millions.
-- Sessions stay node-local: use a **sticky load balancer** (or the Redis
-  session driver) so a user lands on the node that holds their session.
+- Sessions are shared with `drivers.NewOniMemory(mem)`: every session
+  replicates to every node, so any node serves any request (no sticky load
+  balancer). Replication is asynchronous; a request reaching another node
+  within the replication delay (sub-millisecond on a LAN, far shorter than a
+  login redirect round trip) sees the previous session state. Session values
+  must be types the store can gob-encode (strings, numbers, bools,
+  `time.Time`, `[]string`, `map[string]string`, nested `map[string]any`/`[]any`
+  of those) unless you `gob.Register` them.
 
 ## Option B — Redis transport
 
@@ -88,8 +94,8 @@ qdriver, _ := queuedrivers.NewRedis(os.Getenv("REDIS_URL"))
 
 - KV deltas and broadcasts fan out through Redis pub/sub; origin node IDs
   prevent self-echo, and clocks ride along so LWW still holds.
-- The **Redis session driver** removes the sticky-LB requirement: any node can
-  serve any request. A Redis outage surfaces as an error, not a mass logout.
+- The **Redis session driver** shares sessions through Redis instead of the
+  memory store. A Redis outage surfaces as an error, not a mass logout.
 - The **Redis queue driver** gives all nodes one shared queue with
   at-least-once delivery: `Pop` reserves into a processing set, `Ack` clears
   it, and a reaper requeues work abandoned by a crashed worker after its

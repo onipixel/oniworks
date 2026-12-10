@@ -38,7 +38,7 @@ Most Go web libraries give you routing and leave the rest to you. OniWorks gives
 | Distributed in-memory store (Oni Memory) — gossip or Redis sync | ✅ |
 | Queue + background jobs (at-least-once, memory + Redis) | ✅ |
 | Scheduler / cron — one run per tick across nodes (`WithLock`) | ✅ |
-| Sessions (memory + Redis drivers) | ✅ |
+| Sessions — Oni Memory driver shared across nodes (no sticky LB), Redis optional | ✅ |
 | Mail / SMTP | ✅ |
 | File storage (local + S3-compatible) | ✅ |
 | Auto TLS via Caddy (Oni Deploy) | ✅ |
@@ -468,7 +468,7 @@ stress smoke, and a coverage ratchet.
 - [x] Oni Socket (WebSocket realtime) — cross-node broadcast + presence, verified by integration test
 - [x] Oni Memory (distributed KV + pub/sub) — authenticated gossip or Redis sync
 - [x] Queue (at-least-once, memory + Redis) + scheduler
-- [x] Sessions (memory + Redis drivers)
+- [x] Sessions — shared cluster-wide via Oni Memory (Redis driver optional)
 - [x] Mail + storage (local + S3)
 - [x] CLI generator (`oni make:*`) + working scaffold loop
 - [x] Admin panel (fail-closed auth, CSRF)

@@ -45,7 +45,7 @@ func main() {
 	})
 
 	// ── Sessions (backed by Oni Memory) ─────────────────────────────
-	sessions := session.NewManager(sessiondrv.NewMemoryStore(), session.Config{
+	sessions := session.NewManager(sessiondrv.NewOniMemory(mem), session.Config{
 		CookieName: "oni_session",
 		TTL:        24 * time.Hour,
 	})

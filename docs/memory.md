@@ -41,6 +41,9 @@ val, ok := mem.Get("session:abc123")
 // Atomic increment: cluster-wide, increments on every node add up
 n := mem.Incr("counter:page_views")
 
+// Remaining lifetime (ok=false if absent/expired; 0 = no expiry)
+ttl, ok := mem.TTL("session:abc123")
+
 // Delete
 mem.Delete("session:abc123")
 ```
