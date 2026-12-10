@@ -140,17 +140,42 @@ func (c *coordCluster) proposeRetry(i int, cmd string) {
 	}
 }
 
-// converged waits until every running node applied exactly want, in order.
+// converged waits until every running node applied want, in order. A repeat
+// of a command already applied is ignored: proposeRetry re-proposes after a
+// timeout, and the first attempt may have committed too (the log is
+// at-least-once; that is why real commands are idempotent).
 func (c *coordCluster) converged(want []string) {
 	c.t.Helper()
+	defer func() {
+		if c.t.Failed() {
+			for i, s := range c.stores {
+				if s != nil {
+					c.t.Logf("node %s applied %d commands, want %d", c.ids[i], len(c.sms[i].get()), len(want))
+				}
+			}
+		}
+	}()
 	waitFor(c.t, fmt.Sprintf("all nodes to apply the same %d commands", len(want)), func() bool {
 		for i, s := range c.stores {
-			if s != nil && !slices.Equal(c.sms[i].get(), want) {
+			if s != nil && !sameIgnoringRetries(c.sms[i].get(), want) {
 				return false
 			}
 		}
 		return true
 	})
+}
+
+func sameIgnoringRetries(log, want []string) bool {
+	k := 0
+	for _, cmd := range log {
+		switch {
+		case k < len(want) && cmd == want[k]:
+			k++
+		case !slices.Contains(want[:k], cmd):
+			return false
+		}
+	}
+	return k == len(want)
 }
 
 // TestCoordReplicatesInOrder: commands proposed on any node (followers
