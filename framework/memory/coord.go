@@ -263,6 +263,17 @@ func (c *coordinator) sendRaft(m raft.Message) {
 		c.g.sendTo(to, gossipMsg{Type: "raft", Raft: &m})
 		return
 	}
+	if len(m.Snapshot.Data) > maxSnapshotBytes {
+		c.logger.Error("memory: coordination snapshot over the transfer limit; a lagging node can't catch up",
+			"bytes", len(m.Snapshot.Data), "limit", maxSnapshotBytes, "to", to)
+		return
+	}
+	// Raft re-sends an unanswered snapshot every election timeout. One that
+	// takes longer than that to transmit would queue copies behind itself
+	// (and overflow the queue, tearing them), so wait for the link to drain.
+	if c.g.raftBacklog(to) > 0 {
+		return
+	}
 	for _, ch := range splitSnapshot(m, c.self, snapChunkBytes) {
 		c.g.sendTo(to, gossipMsg{Type: "raft-chunk", Chunk: ch})
 	}

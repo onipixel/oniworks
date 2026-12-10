@@ -594,6 +594,18 @@ func (g *gossipTransport) sendTo(id string, msg gossipMsg) {
 	}
 }
 
+// raftBacklog is how many consensus messages are still queued for node id.
+func (g *gossipTransport) raftBacklog(id string) int {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	for _, pc := range g.conns {
+		if pc.nodeID == id {
+			return len(pc.rout)
+		}
+	}
+	return 0
+}
+
 func (g *gossipTransport) broadcastCounter(key string, e *entry) {
 	g.broadcast(gossipMsg{Type: "counter", Key: key, ExpiresAt: e.ExpiresAt, Clock: e.Clock, Counter: e.Counter})
 }

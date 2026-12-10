@@ -76,6 +76,27 @@ func TestSnapshotChunksRejectAbsurdSizes(t *testing.T) {
 	}
 }
 
+// TestSnapshotResendWaitsForLink: Raft re-sends an unanswered snapshot every
+// election timeout; a copy must not be queued behind one still on the wire.
+func TestSnapshotResendWaitsForLink(t *testing.T) {
+	pc := &peerConn{nodeID: "b", rout: make(chan gossipMsg, raftQueueSize)}
+	c := &coordinator{self: 1, names: map[uint64]string{2: "b"},
+		g: &gossipTransport{conns: map[string]*peerConn{"b:1": pc}}}
+	m := bigSnapMsg(9 << 20) // 3 chunks
+	c.sendRaft(m)
+	c.sendRaft(m)
+	if n := len(pc.rout); n != 3 {
+		t.Fatalf("queued %d chunks after a resend mid-transfer, want 3", n)
+	}
+	for len(pc.rout) > 0 {
+		<-pc.rout
+	}
+	c.sendRaft(m)
+	if n := len(pc.rout); n != 3 {
+		t.Fatalf("queued %d chunks once the link drained, want 3", n)
+	}
+}
+
 // TestCoordBigSnapshotCatchUp: a node that was down catches up through a
 // snapshot over the 8 MiB frame limit (about 12 MiB here), sent in chunks.
 func TestCoordBigSnapshotCatchUp(t *testing.T) {
