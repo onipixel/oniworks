@@ -57,6 +57,16 @@ type Options struct {
 
 	// EvictInterval is how often the TTL eviction loop runs (default: 30s).
 	EvictInterval time.Duration
+
+	// DataDir holds the coordination log (Raft WAL and snapshots), used when
+	// every Peers entry carries a node ID. Default "storage/oni-memory/<NodeID>".
+	// It must survive restarts: a node that loses it must not rejoin as if
+	// nothing happened.
+	DataDir string
+
+	coordTick time.Duration     // tests only: consensus tick (default 100ms)
+	coordSM   coordStateMachine // tests only: replaces the coordination state machine
+	coordSnap uint64            // tests only: entries between coordination snapshots
 }
 
 // entry is a single KV entry with TTL metadata.
@@ -107,20 +117,21 @@ func (e *entry) expired() bool {
 // It provides KV storage, pub/sub, TTL eviction, snapshot persistence,
 // and cross-node sync via TCP gossip (or Redis as optional adapter).
 type Store struct {
-	opts    Options
-	nodeID  string
-	clock   *VectorClock
+	opts   Options
+	nodeID string
+	clock  *VectorClock
 
-	mu    sync.RWMutex
-	data  map[string]*entry
+	mu   sync.RWMutex
+	data map[string]*entry
 	// tombs records recent deletes (key → tombstone) for conflict resolution
 	// against reordered remote sets. GC'd by evict after tombstoneTTL.
 	tombs        map[string]tombstone
 	tombstoneTTL time.Duration
 
-	pubsub  *PubSub
-	gossip  *gossipTransport  // nil in single-node mode
-	redis   *redisSyncAdapter // nil when not configured
+	pubsub *PubSub
+	gossip *gossipTransport  // nil in single-node mode
+	redis  *redisSyncAdapter // nil when not configured
+	coord  *coordinator      // nil unless Peers carry node IDs (see Options.Peers)
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -171,6 +182,23 @@ func New(opts Options) *Store {
 		s.redis = newRedisSyncAdapter(s, opts.RedisURL)
 	} else if opts.BindAddr != "" {
 		s.gossip = newGossipTransport(s, opts.BindAddr, opts.Peers, opts.GossipSecret)
+		if _, members := parsePeers(nodeID, opts.Peers); members != nil {
+			dir := opts.DataDir
+			if dir == "" {
+				dir = defaultDataDir(nodeID)
+			}
+			c, err := newCoordinator(s, s.gossip, members, dir, opts.coordTick, opts.coordSM)
+			if err == nil && opts.coordSnap > 0 {
+				c.compactEvery = opts.coordSnap
+			}
+			if err != nil {
+				// Gossip still works; only coordinated operations are off.
+				slog.Error("memory: cluster coordination disabled", "error", err)
+			} else {
+				s.coord = c
+				c.start()
+			}
+		}
 	}
 
 	// Graceful shutdown
@@ -483,6 +511,9 @@ func (s *Store) Subscribe(topic string, handler func(topic string, payload any))
 // Shutdown stops the store, saves snapshot if configured, and closes gossip connections.
 func (s *Store) Shutdown() error {
 	s.cancel()
+	if s.coord != nil {
+		s.coord.stop()
+	}
 	if s.gossip != nil {
 		s.gossip.stop()
 	}

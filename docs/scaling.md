@@ -46,7 +46,15 @@ an error in the log) when two nodes share a `NodeID`, when the node answering
 an address isn't the one configured for it, or when their member lists
 differ. A misconfigured node is kept out instead of corrupting data. Plain
 `"host:port"` entries still work, but they skip the address check and can't
-be used for coordination (cluster locks and CAS, coming next).
+be used for coordination.
+
+With IDs on every entry, the nodes also run a consensus log (Raft) for
+coordinated operations: cluster-wide locks and compare-and-swap, the next
+release's API. It lives in `Options.DataDir` (default
+`storage/oni-memory/<NodeID>`), which must survive restarts: a node that loses
+it must not rejoin as if nothing happened. Coordination needs a majority, so
+use 3 nodes (5 to survive two failures); the gossip KV, counters and pub/sub
+keep working on any side of a partition regardless.
 
 What you get:
 

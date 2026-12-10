@@ -601,5 +601,8 @@ func (r *Raft) Status() Status {
 		LastIndex: r.lastIndex(), Role: r.role.String()}
 }
 
+// Snapshot returns the current snapshot (the compaction point).
+func (r *Raft) Snapshot() Snapshot { return r.snap }
+
 // IsLeader reports whether this node currently believes it is the leader.
 func (r *Raft) IsLeader() bool { return r.role == leader }

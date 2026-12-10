@@ -87,9 +87,9 @@ func TestHelloRefusesMisconfiguredPeers(t *testing.T) {
 func TestClusterWithIDsLinks(t *testing.T) {
 	addr1, addr2 := freeLoopbackAddr(t), freeLoopbackAddr(t)
 	list := []string{"id-1@" + addr1, "id-2@" + addr2}
-	s1 := New(Options{NodeID: "id-1", BindAddr: addr1, Peers: list, GossipSecret: "s"})
+	s1 := New(Options{NodeID: "id-1", BindAddr: addr1, Peers: list, GossipSecret: "s", DataDir: t.TempDir()})
 	defer s1.Shutdown()
-	s2 := New(Options{NodeID: "id-2", BindAddr: addr2, Peers: list, GossipSecret: "s"})
+	s2 := New(Options{NodeID: "id-2", BindAddr: addr2, Peers: list, GossipSecret: "s", DataDir: t.TempDir()})
 	defer s2.Shutdown()
 	waitGossipLinked(t, s1, s2)
 	waitGossipLinked(t, s2, s1)
@@ -99,7 +99,7 @@ func TestClusterWithIDsLinks(t *testing.T) {
 // different ID must never receive data.
 func TestWrongIDNeverLinks(t *testing.T) {
 	addr1, addr2 := freeLoopbackAddr(t), freeLoopbackAddr(t)
-	s1 := New(Options{NodeID: "id-1", BindAddr: addr1, Peers: []string{"id-2@" + addr2}, GossipSecret: "s"})
+	s1 := New(Options{NodeID: "id-1", BindAddr: addr1, Peers: []string{"id-2@" + addr2}, GossipSecret: "s", DataDir: t.TempDir()})
 	defer s1.Shutdown()
 	s2 := New(Options{NodeID: "imposter", BindAddr: addr2, GossipSecret: "s"})
 	defer s2.Shutdown()

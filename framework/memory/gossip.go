@@ -13,6 +13,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/onipixel/oniworks/framework/memory/internal/raft"
 )
 
 // maxGossipMsgBytes caps a single decoded gossip message to bound memory use
@@ -38,15 +40,23 @@ const catchUpBatch = 256
 
 // gossipMsg is the wire format for peer-to-peer sync messages.
 type gossipMsg struct {
-	Type      string      // "set", "delete", "publish", "counter", "batch"
-	Key       string      // for set/delete/counter
-	Value     any         // for set/publish
-	ExpiresAt time.Time   // for set/counter; for a catch-up delete, the tombstone's GC time
-	Clock     ClockValue  // for set/delete; the epoch for counter
-	Topic     string      // for publish
-	Counter   *counter    // for counter
-	Items     []gossipMsg // for batch: catch-up state items
+	Type      string        // "set", "delete", "publish", "counter", "batch"
+	Key       string        // for set/delete/counter
+	Value     any           // for set/publish
+	ExpiresAt time.Time     // for set/counter; for a catch-up delete, the tombstone's GC time
+	Clock     ClockValue    // for set/delete; the epoch for counter
+	Topic     string        // for publish
+	Counter   *counter      // for counter
+	Items     []gossipMsg   // for batch: catch-up state items
+	Raft      *raft.Message // for raft: a consensus message
+	Data      []byte        // for raft-fwd: a proposal forwarded to the leader
 }
+
+// raftQueueSize is the per-peer queue for consensus messages, separate from
+// (and written ahead of) KV deltas so a burst of deltas or a long catch-up
+// can't delay heartbeats into a spurious election. Raft tolerates loss, so a
+// full queue drops the message, not the peer.
+const raftQueueSize = 256
 
 // gossipTransport manages TCP connections to peer nodes and broadcasts
 // delta messages (set/delete/publish) to all of them.
@@ -78,7 +88,8 @@ type peerConn struct {
 	nodeID    string // the peer's node ID, from its hello
 	conn      net.Conn
 	out       chan gossipMsg
-	done      chan struct{} // closed when the peer is dropped
+	rout      chan gossipMsg // consensus messages, written first
+	done      chan struct{}  // closed when the peer is dropped
 	closeOnce sync.Once
 	logger    *slog.Logger
 	// catchUp, if set, is streamed before any queued delta: this node's full
@@ -91,6 +102,7 @@ func newPeerConn(conn net.Conn, logger *slog.Logger, catchUp []gossipMsg) *peerC
 	p := &peerConn{
 		conn:    conn,
 		out:     make(chan gossipMsg, peerQueueSize),
+		rout:    make(chan gossipMsg, raftQueueSize),
 		done:    make(chan struct{}),
 		logger:  logger,
 		catchUp: catchUp,
@@ -123,6 +135,9 @@ func (p *peerConn) enqueue(msg gossipMsg) bool {
 // frames each queued message in order, under a write deadline.
 func (p *peerConn) writeLoop() {
 	for i := 0; i < len(p.catchUp); i += catchUpBatch {
+		if !p.writeRaft() {
+			return
+		}
 		batch := p.catchUp[i:min(i+catchUpBatch, len(p.catchUp))]
 		if !p.write(gossipMsg{Type: "batch", Items: batch}) {
 			return
@@ -130,14 +145,43 @@ func (p *peerConn) writeLoop() {
 	}
 	p.catchUp = nil
 	for {
+		if !p.writeRaft() {
+			return
+		}
 		select {
 		case <-p.done:
 			return
+		case msg := <-p.rout:
+			if !p.write(msg) {
+				return
+			}
 		case msg := <-p.out:
 			if !p.write(msg) {
 				return
 			}
 		}
+	}
+}
+
+// writeRaft writes every queued consensus message first.
+func (p *peerConn) writeRaft() bool {
+	for {
+		select {
+		case msg := <-p.rout:
+			if !p.write(msg) {
+				return false
+			}
+		default:
+			return true
+		}
+	}
+}
+
+// enqueueRaft queues a consensus message, dropping it if the queue is full.
+func (p *peerConn) enqueueRaft(msg gossipMsg) {
+	select {
+	case p.rout <- msg:
+	default:
 	}
 }
 
@@ -489,6 +533,10 @@ func (g *gossipTransport) readLoop(conn net.Conn) {
 
 func (g *gossipTransport) applyMsg(msg gossipMsg) {
 	switch msg.Type {
+	case "raft", "raft-fwd":
+		if c := g.store.coord; c != nil {
+			c.recv(msg)
+		}
 	case "set":
 		g.store.applyRemoteSet(msg.Key, msg.Value, msg.ExpiresAt, msg.Clock)
 	case "delete":
@@ -530,6 +578,19 @@ func (g *gossipTransport) broadcastSet(key string, e *entry) {
 		ExpiresAt: e.ExpiresAt,
 		Clock:     e.Clock,
 	})
+}
+
+// sendTo queues a consensus message on the outbound link to node id. It is
+// dropped if there's no link: Raft retries.
+func (g *gossipTransport) sendTo(id string, msg gossipMsg) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	for _, pc := range g.conns {
+		if pc.nodeID == id {
+			pc.enqueueRaft(msg)
+			return
+		}
+	}
 }
 
 func (g *gossipTransport) broadcastCounter(key string, e *entry) {
