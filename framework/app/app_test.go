@@ -14,6 +14,34 @@ import (
 	onihttp "github.com/onipixel/oniworks/framework/http"
 )
 
+// TestServerPort: APP_PORT (set by `oni serve --port`) overrides server.port,
+// which overrides the 8080 default; a bad APP_PORT is an error, not a silent
+// fallback to another port.
+func TestServerPort(t *testing.T) {
+	a := New()
+	t.Setenv("APP_PORT", "")
+	if p, err := a.serverPort(); p != 8080 || err != nil {
+		t.Fatalf("default = %d, %v; want 8080", p, err)
+	}
+	a.Config.Set("server.port", 9000)
+	if p, err := a.serverPort(); p != 9000 || err != nil {
+		t.Fatalf("server.port = %d, %v; want 9000", p, err)
+	}
+	t.Setenv("APP_PORT", "3000")
+	if p, err := a.serverPort(); p != 3000 || err != nil {
+		t.Fatalf("APP_PORT = %d, %v; want 3000", p, err)
+	}
+	for _, bad := range []string{"80a", "0", "70000"} {
+		t.Setenv("APP_PORT", bad)
+		if _, err := a.serverPort(); err == nil {
+			t.Errorf("APP_PORT=%q accepted", bad)
+		}
+	}
+	if err := a.Serve(); err == nil || !strings.Contains(err.Error(), "APP_PORT") {
+		t.Fatalf("Serve with a bad APP_PORT = %v, want an APP_PORT error", err)
+	}
+}
+
 // TestRebindEvictsCachedSingleton is the stale-instance regression: re-binding
 // over an already-resolved singleton must evict the cached instance.
 func TestRebindEvictsCachedSingleton(t *testing.T) {

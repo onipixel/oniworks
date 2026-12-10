@@ -147,9 +147,14 @@ func (a *Application) Use(mw ...onihttp.MiddlewareFunc) *Application {
 	return a
 }
 
-// Serve starts the HTTP server. It blocks until shutdown.
+// Serve starts the HTTP server on server.host and server.port (APP_PORT, when
+// set, overrides the port). It blocks until shutdown.
 func (a *Application) Serve() error {
 	if err := a.loadErr; err != nil {
+		return err
+	}
+	port, err := a.serverPort()
+	if err != nil {
 		return err
 	}
 	a.Boot()
@@ -157,7 +162,7 @@ func (a *Application) Serve() error {
 
 	cfg := onihttp.ServerConfig{
 		Host:        a.Config.String("server.host", ""),
-		Port:        a.Config.Int("server.port", 8080),
+		Port:        port,
 		TLSCertFile: a.Config.String("server.tls_cert", ""),
 		TLSKeyFile:  a.Config.String("server.tls_key", ""),
 	}
@@ -165,6 +170,21 @@ func (a *Application) Serve() error {
 	a.kernel = onihttp.NewKernel(cfg, a.Router).WithLogger(a.Logger)
 	a.Logger.Info("OniWorks ready", "addr", fmt.Sprintf("%s:%d", cfg.Host, cfg.Port))
 	return a.kernel.Serve()
+}
+
+// serverPort is the port Serve listens on: the APP_PORT environment variable
+// when set (that is how `oni serve --port` reaches the app), else the
+// server.port config key, else 8080.
+func (a *Application) serverPort() (int, error) {
+	env := os.Getenv("APP_PORT")
+	if env == "" {
+		return a.Config.Int("server.port", 8080), nil
+	}
+	port, err := strconv.Atoi(env)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("app: APP_PORT %q is not a port number", env)
+	}
+	return port, nil
 }
 
 // ServeAddr starts the server on the given address (overrides config).

@@ -9,7 +9,7 @@ The `oni` CLI is your gateway to scaffolding, running, and managing OniWorks app
 | `oni new <name>` | Create a new OniWorks app |
 | `oni new <name> --frontend` | Create with Vite + TS + Tailwind |
 | `oni serve` | Start dev server (uses Air if installed) |
-| `oni serve -p 3000` | Dev server on port 3000 |
+| `oni serve -p 3000` | Dev server on port 3000 (sets `APP_PORT`, which overrides `server.port`) |
 | `oni build` | Compile production binary |
 | `oni build -o myapp` | Custom output path |
 | `oni deploy` | Start Caddy + Let's Encrypt proxy |

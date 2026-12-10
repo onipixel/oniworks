@@ -46,9 +46,15 @@ var serveCmd = &cobra.Command{
 	Use:   "serve",
 	Short: "Start the development server (hot-reload via Air if available)",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		port, _ := cmd.Flags().GetString("port")
-		fmt.Printf("Starting OniWorks dev server on :%s\n", port)
-		env := append(os.Environ(), "APP_PORT="+port)
+		// The app reads APP_PORT in Application.Serve. Set it only when --port
+		// was given, so a plain `oni serve` keeps server.port from the config.
+		env := os.Environ()
+		if port, _ := cmd.Flags().GetString("port"); port != "" {
+			fmt.Printf("Starting OniWorks dev server on :%s\n", port)
+			env = append(env, "APP_PORT="+port)
+		} else {
+			fmt.Println("Starting OniWorks dev server")
+		}
 		if airPath, err := exec.LookPath("air"); err == nil {
 			c := exec.Command(airPath)
 			c.Stdout, c.Stderr = os.Stdout, os.Stderr
@@ -62,7 +68,9 @@ var serveCmd = &cobra.Command{
 	},
 }
 
-func init() { serveCmd.Flags().StringP("port", "p", "8080", "port to listen on") }
+func init() {
+	serveCmd.Flags().StringP("port", "p", "", "port to listen on (default: server.port from the config, 8080)")
+}
 
 // ─────────────────────────── oni build ────────────────────────────
 
