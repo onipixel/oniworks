@@ -60,6 +60,10 @@ All notable changes to OniWorks are documented here.
   with `memory.ErrTooLarge` beyond that.
 - Coordination snapshots over 4 MiB are sent to a lagging node in chunks (up to 1 GiB);
   replication batches are bounded by size as well as count.
+- **Oni Socket** writes every frame queued for a connection in one system call instead of
+  one call per frame. Nothing waits for a batch to fill, so an idle connection is not
+  delayed. Broadcast fan-out to 50 connections on the test machine went from about 379K
+  to 3.5–4.0M deliveries per second.
 
 ### Fixed
 
@@ -79,6 +83,11 @@ All notable changes to OniWorks are documented here.
   connection setup (about 10K req/s). It now reads the body and measures 212K req/s on
   the same machine. The database tests also logged every query at error level, which
   slowed them; that call is removed. The README table is re-measured, with p99 latency.
+- `testing/stress`: the "WebSocket Hub (Oni Socket)" section never used the hub. It ran a
+  hand-written gorilla loop, and its broadcast test slept 1 ms between sends (about 650
+  broadcasts per second). It now drives `realtime.Hub`: unpaced `hub.Broadcast` fan-out
+  with delivery and dropped-connection counts, inbound messages to a channel handler,
+  and a round trip through a handler.
 
 ### Known issues
 

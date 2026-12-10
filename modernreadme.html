@@ -244,7 +244,7 @@ const made = await api.user.create({ name: &quot;Alice&quot; }) // typed body + 
 <ul>
 <li><strong>Channel routing</strong> with <code>{param}</code> captures</li>
 <li><strong>Presence</strong> — know who is online per channel, across nodes, refreshed automatically</li>
-<li><strong>Backpressure</strong> — bounded send buffer per connection; a slow client is disconnected and resumes instead of silently missing events; each broadcast is encoded once, and its cost is independent of how many connections the node holds</li>
+<li><strong>Backpressure</strong> — bounded send buffer per connection; a slow client is disconnected and resumes instead of silently missing events; each broadcast is encoded once, its cost is independent of how many connections the node holds, and frames queued for a connection go out in a single write</li>
 <li><strong>Per-connection auth</strong> (JWT or session, during HTTP upgrade)</li>
 <li><strong>Reconnect/resume</strong> with a server-side event buffer: the client re-subscribes and sends <code>oni:resume</code> with its last event ID (buffers evict when idle)</li>
 <li><strong>Cross-node broadcast</strong> via Oni Memory pub/sub (no Redis required by default) — covered by a real two-node integration test: a broadcast originating on node 2 reaches node 1's clients exactly once. See the <a href="docs/scaling.md">scaling guide</a>.</li>
@@ -368,7 +368,7 @@ routes you register (<code>go test -bench . ./framework/routing/</code>, Ryzen 9
 a stress smoke runs on every push.</p>
 <details>
 <summary><b>Under concurrent load</b> — the full stress run</summary>
-<p>Under concurrent load (<code>testing/stress</code>: 50 workers, 8 s per test, Go 1.25, Windows, Ryzen 9 7940HS, client and server in one process). One run on 2026-12-10 against a local PostgreSQL 18:</p>
+<p>Under concurrent load (<code>testing/stress</code>: 50 workers, 8 s per test, Go 1.25, Windows, Ryzen 9 7940HS, client and server in one process). One run on 2026-12-10 against a local PostgreSQL 18; the Oni Socket rows are from a later run the same day, after the hub's write path was changed:</p>
 <table>
 <thead>
 <tr>
@@ -440,15 +440,27 @@ a stress smoke runs on every push.</p>
 <td>15 ms</td>
 </tr>
 <tr>
-<td>WebSocket</td>
-<td>Round-trip echo, 50 connections</td>
-<td><strong>385K msg/s</strong></td>
+<td>Oni Socket</td>
+<td>Broadcast fan-out to 50 connections</td>
+<td><strong>3.5M deliveries/s</strong> (69K broadcasts/s)</td>
+<td></td>
+</tr>
+<tr>
+<td>Oni Socket</td>
+<td>Inbound to a channel handler, 50 connections</td>
+<td><strong>900K msg/s</strong></td>
+<td></td>
+</tr>
+<tr>
+<td>Oni Socket</td>
+<td>Round trip through a channel handler, 50 connections</td>
+<td><strong>469K msg/s</strong></td>
 <td>1.0 ms</td>
 </tr>
 <tr>
-<td>WebSocket</td>
+<td>Oni Socket</td>
 <td>Broadcast delivery</td>
-<td><strong>100% to 50 connections</strong> (129,950 / 129,950)</td>
+<td><strong>100%</strong> (13,811,250 / 13,811,250), no connection dropped</td>
 <td></td>
 </tr>
 </tbody>
@@ -456,7 +468,8 @@ a stress smoke runs on every push.</p>
 <p>How to read it:</p>
 <ul>
 <li>The in-process rows include building each test request, so they understate the router; the microbenchmarks above are the router's own cost.</li>
-<li>The loopback rows (TCP, WebSocket) vary between runs: the WebSocket echo measured between 385K and 504K msg/s on the same day.</li>
+<li>The Oni Socket rows drive the real hub: <code>hub.Broadcast</code> to 50 subscribers as fast as they drain, clients sending to a channel handler, and a send-and-reply through a handler.</li>
+<li>Numbers move between runs on this laptop. Across four runs the same day the in-process and Oni Memory rows were up to a third lower than shown (Incr between 3.3M and 5.2M ops/s), and broadcast fan-out measured 3.5M to 4.0M deliveries/s.</li>
 <li>These are Windows numbers. Loopback TCP is cheaper on Linux, so the TCP and WebSocket rows should rise there; a Linux run is planned.</li>
 <li>Nothing here measures a cluster yet: gossip replication and coordinated operations (locks, compare-and-swap, the shared queue) have no published numbers.</li>
 </ul>

@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -33,6 +32,7 @@ import (
 	"github.com/onipixel/oniworks/framework/database"
 	onihttp "github.com/onipixel/oniworks/framework/http"
 	"github.com/onipixel/oniworks/framework/memory"
+	"github.com/onipixel/oniworks/framework/realtime"
 	"github.com/onipixel/oniworks/framework/routing"
 )
 
@@ -594,254 +594,232 @@ func runDatabase() {
 func runWebSocket() {
 	fmt.Printf("%s── WebSocket Hub (Oni Socket)%s\n", bold, reset)
 
-	mem := memory.New(memory.Options{})
-	defer mem.Shutdown()
-
-	// Build a minimal hub using only the OniWorks router + gorilla WebSocket
-	// (We test the full upgrade + read/write path manually to avoid import cycle)
-	upgrader := websocket.Upgrader{
-		CheckOrigin:     func(r *http.Request) bool { return true },
-		ReadBufferSize:  4096,
-		WriteBufferSize: 4096,
-	}
-
-	// broadcast channel: server sends messages here, all connections receive them
-	broadcast := make(chan []byte, 1024)
-
-	type conn struct {
-		ws *websocket.Conn
-	}
-
-	var (
-		connsMu sync.RWMutex
-		conns   []*conn
-	)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		ws, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
+	// The real hub, mounted on the OniWorks router. No Oni Memory store is
+	// attached: this measures one node, so broadcasts are not also published
+	// for peers.
+	hub := realtime.New(realtime.Options{CheckOrigin: func(*http.Request) bool { return true }})
+	defer hub.Shutdown()
+	var inbound int64
+	hub.Channel("stress.in", func(_ *realtime.Conn, e *realtime.Event) error {
+		if e.Type != realtime.EventTypeSubscribe {
+			atomic.AddInt64(&inbound, 1)
 		}
-		c := &conn{ws: ws}
-		connsMu.Lock()
-		conns = append(conns, c)
-		connsMu.Unlock()
-		// Write loop
-		for msg := range broadcast {
-			_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := ws.WriteMessage(websocket.TextMessage, msg); err != nil {
-				break
-			}
-		}
-		ws.Close()
-		connsMu.Lock()
-		for i, cc := range conns {
-			if cc == c {
-				conns = append(conns[:i], conns[i+1:]...)
-				break
-			}
-		}
-		connsMu.Unlock()
+		return nil
 	})
-
-	srv := httptest.NewServer(mux)
+	hub.Channel("stress.echo", func(c *realtime.Conn, e *realtime.Event) error {
+		if e.Type != realtime.EventTypeSubscribe {
+			c.Send(&realtime.Event{Type: "echo", Channel: e.Channel, Payload: e.Payload})
+		}
+		return nil
+	})
+	r := routing.New()
+	r.Get("/ws", hub.Handler())
+	srv := httptest.NewServer(r)
 	defer srv.Close()
-
 	wsURL := "ws" + srv.URL[4:] + "/ws"
-	makeDial := func(srv *httptest.Server) websocket.Dialer {
-		return websocket.Dialer{
-			NetDial: func(_, _ string) (net.Conn, error) {
-				return net.Dial("tcp", srv.Listener.Addr().String())
-			},
+
+	// dial connects one client; with a channel it also subscribes and waits
+	// for the hub's acknowledgement.
+	dial := func(channel string) (*websocket.Conn, error) {
+		ws, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err != nil || channel == "" {
+			return ws, err
+		}
+		sub := fmt.Sprintf(`{"type":%q,"channel":%q}`, realtime.EventTypeSubscribe, channel)
+		if err := ws.WriteMessage(websocket.TextMessage, []byte(sub)); err != nil {
+			ws.Close()
+			return nil, err
+		}
+		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			_, msg, err := ws.ReadMessage()
+			if err != nil {
+				ws.Close()
+				return nil, err
+			}
+			if bytes.Contains(msg, []byte(realtime.EventTypeAck)) {
+				_ = ws.SetReadDeadline(time.Time{})
+				return ws, nil
+			}
 		}
 	}
-	dialer := makeDial(srv)
-
-	// ── connect N clients ─────────────────────────────────────────────
-	connCount := min(*flagWorkers, 200)
-	var connected int64
-	var connectErr int64
-	var dialWg sync.WaitGroup
-	for i := 0; i < connCount; i++ {
-		dialWg.Add(1)
-		go func() {
-			defer dialWg.Done()
-			ws, _, err := dialer.Dial(wsURL, nil)
-			if err != nil {
-				atomic.AddInt64(&connectErr, 1)
-				return
-			}
-			atomic.AddInt64(&connected, 1)
-			_ = ws
-		}()
+	dialMany := func(n int, channel string) []*websocket.Conn {
+		var (
+			mu  sync.Mutex
+			out []*websocket.Conn
+			wg  sync.WaitGroup
+		)
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if ws, err := dial(channel); err == nil {
+					mu.Lock()
+					out = append(out, ws)
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		return out
 	}
-	dialWg.Wait()
-	time.Sleep(200 * time.Millisecond) // let all connections settle
+	closeAll := func(conns []*websocket.Conn) {
+		for _, ws := range conns {
+			ws.Close()
+		}
+		time.Sleep(150 * time.Millisecond) // let the hub unregister them
+	}
+	half := *flagDuration / 2
 
+	// ── connect + subscribe ───────────────────────────────────────────
+	connCount := min(*flagWorkers, 200)
+	t0 := time.Now()
+	clients := dialMany(connCount, "stress.room")
 	connColor := green
-	if connectErr > 0 {
+	if len(clients) < connCount {
 		connColor = yellow
 	}
-	fmt.Printf("  %-38s %s%d/%d connected%s  errors: %d\n",
-		"Concurrent connection establishment",
-		connColor, atomic.LoadInt64(&connected), connCount, reset,
-		atomic.LoadInt64(&connectErr),
-	)
+	fmt.Printf("  %-38s %s%d/%d connected%s  in %dms\n", "Connect + subscribe",
+		connColor, len(clients), connCount, reset, time.Since(t0).Milliseconds())
+	closeAll(clients)
 
-	// ── broadcast throughput (server → all clients) ───────────────────
-	// Close the connection-establishment clients
-	connsMu.Lock()
-	for _, c := range conns {
-		c.ws.Close()
-	}
-	conns = conns[:0]
-	connsMu.Unlock()
-	time.Sleep(150 * time.Millisecond)
-
-	const bcastConns = 50
-	var received int64
-	bcastClientConns := make([]*websocket.Conn, 0, bcastConns)
-	for i := 0; i < bcastConns; i++ {
-		ws, _, err := dialer.Dial(wsURL, nil)
-		if err != nil {
-			continue
-		}
-		bcastClientConns = append(bcastClientConns, ws)
-		go func(ws *websocket.Conn) {
-			ws.SetReadDeadline(time.Time{}) // no deadline on reader
+	// ── broadcast fan-out: hub.Broadcast to every subscriber, unpaced ──
+	const fanout = 50
+	subs := dialMany(fanout, "stress.room")
+	recv := make([]int64, len(subs))
+	for i, ws := range subs {
+		go func(i int, ws *websocket.Conn) {
 			for {
-				_, _, err := ws.ReadMessage()
+				_, msg, err := ws.ReadMessage()
 				if err != nil {
 					return
 				}
-				atomic.AddInt64(&received, 1)
+				if bytes.Contains(msg, []byte(`"type":"broadcast"`)) {
+					atomic.AddInt64(&recv[i], 1)
+				}
+			}
+		}(i, ws)
+	}
+	slowest := func() int64 {
+		low := int64(math.MaxInt64)
+		for i := range recv {
+			low = min(low, atomic.LoadInt64(&recv[i]))
+		}
+		return low
+	}
+	payload := json.RawMessage(`{"msg":"hello OniWorks"}`)
+	var sent, low int64
+	start := time.Now()
+	deadline := start.Add(half)
+	giveUp := deadline.Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = hub.Broadcast("stress.room", payload)
+		sent++
+		// Flow control. A connection's send buffer holds 256 frames and the
+		// hub closes a client that overflows it (by design), so the publisher
+		// stays within half a buffer of the slowest reader. Without this the
+		// test would measure how fast clients get disconnected.
+		for sent-low > 128 && time.Now().Before(giveUp) {
+			if low = slowest(); sent-low > 128 {
+				runtime.Gosched()
+			}
+		}
+	}
+	for slowest() < sent && time.Now().Before(giveUp) {
+		time.Sleep(time.Millisecond)
+	}
+	elapsed := time.Since(start).Seconds()
+	var delivered int64
+	for i := range recv {
+		delivered += atomic.LoadInt64(&recv[i])
+	}
+	expected := sent * int64(len(subs))
+	dropped := len(subs) - hub.ConnCount()
+	fmt.Printf("  %-38s %s%8.0f deliveries/s%s  (%.0f broadcasts/s to %d conns)\n",
+		"Broadcast fan-out (hub.Broadcast)", green, float64(delivered)/elapsed, reset, float64(sent)/elapsed, len(subs))
+	deliveryColor := green
+	if delivered != expected || dropped != 0 {
+		deliveryColor = yellow
+	}
+	fmt.Printf("  %-38s %s%.1f%% delivered%s  (%d/%d)  connections dropped: %d\n",
+		"Broadcast delivery", deliveryColor, 100*float64(delivered)/float64(max(expected, 1)), reset, delivered, expected, dropped)
+	closeAll(subs)
+
+	// ── inbound: clients send to a channel handler as fast as they can ──
+	senders := dialMany(fanout, "")
+	for _, ws := range senders {
+		go func(ws *websocket.Conn) { // discard whatever the hub sends back
+			for {
+				if _, _, err := ws.ReadMessage(); err != nil {
+					return
+				}
 			}
 		}(ws)
 	}
-	time.Sleep(200 * time.Millisecond)
-
-	// Snapshot the server-side connections for broadcasting
-	serverConns := func() []*conn {
-		connsMu.RLock()
-		defer connsMu.RUnlock()
-		out := make([]*conn, len(conns))
-		copy(out, conns)
-		return out
-	}()
-
-	wsBcastPayload := []byte(`{"type":"broadcast","payload":"hello OniWorks"}`)
-	bcastStart := time.Now()
-	bcastCount := 0
-	bcastDeadline := time.Now().Add(*flagDuration / 2)
-	var bcastLatencies []int64
-	var bcastExpected int64
-	for time.Now().Before(bcastDeadline) {
-		t := time.Now()
-		sent := 0
-		for _, c := range serverConns {
-			_ = c.ws.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
-			if err := c.ws.WriteMessage(websocket.TextMessage, wsBcastPayload); err == nil {
-				sent++
+	inMsg := []byte(`{"type":"msg","channel":"stress.in","payload":{"n":1}}`)
+	atomic.StoreInt64(&inbound, 0)
+	var sentIn int64
+	var wg sync.WaitGroup
+	start = time.Now()
+	deadline = start.Add(half)
+	for _, ws := range senders {
+		wg.Add(1)
+		go func(ws *websocket.Conn) {
+			defer wg.Done()
+			var n int64
+			for time.Now().Before(deadline) {
+				if ws.WriteMessage(websocket.TextMessage, inMsg) != nil {
+					break
+				}
+				n++
 			}
-		}
-		atomic.AddInt64(&bcastExpected, int64(sent))
-		bcastLatencies = append(bcastLatencies, time.Since(t).Microseconds())
-		bcastCount++
+			atomic.AddInt64(&sentIn, n)
+		}(ws)
+	}
+	wg.Wait()
+	for t := time.Now(); atomic.LoadInt64(&inbound) < sentIn && time.Since(t) < 3*time.Second; {
 		time.Sleep(time.Millisecond)
 	}
-	bcastDuration := time.Since(bcastStart)
-	time.Sleep(300 * time.Millisecond) // drain in-flight messages
+	elapsed = time.Since(start).Seconds()
+	handled := atomic.LoadInt64(&inbound)
+	fmt.Printf("  %-38s %s%8.0f msgs/s%s  (%d conns, handled %d/%d)\n",
+		"Inbound to a channel handler", green, float64(handled)/elapsed, reset, len(senders), handled, sentIn)
+	closeAll(senders)
 
-	sort.Slice(bcastLatencies, func(i, j int) bool { return bcastLatencies[i] < bcastLatencies[j] })
-	p50, p95, p99, avg := latencyStats(bcastLatencies)
-	actualReceived := atomic.LoadInt64(&received)
-	expected := atomic.LoadInt64(&bcastExpected)
-	deliveryRate := 0.0
-	if expected > 0 {
-		deliveryRate = float64(actualReceived) / float64(expected) * 100
-	}
-
-	fmt.Printf("  %-38s %s%d broadcasts/s%s  to %d conns  p50:%5.1fms  p95:%5.1fms  p99:%5.1fms  avg:%5.1fms\n",
-		"Broadcast throughput (server→clients)",
-		green,
-		int(float64(bcastCount)/bcastDuration.Seconds()), reset,
-		len(serverConns),
-		float64(p50)/1000, float64(p95)/1000, float64(p99)/1000, float64(avg)/1000,
-	)
-	deliveryColor := green
-	if deliveryRate < 95 {
-		deliveryColor = yellow
-	}
-	fmt.Printf("  %-38s %s%.1f%% delivery rate%s  (%d/%d messages received)\n",
-		"Message delivery accuracy",
-		deliveryColor, deliveryRate, reset,
-		actualReceived, expected,
-	)
-
-	// ── per-connection round-trip latency ────────────────────────────
-	echoMux := http.NewServeMux()
-	echoUpgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	echoMux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
-		ws, err := echoUpgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer ws.Close()
-		for {
-			mt, msg, err := ws.ReadMessage()
-			if err != nil {
-				return
-			}
-			if err := ws.WriteMessage(mt, msg); err != nil {
-				return
-			}
-		}
-	})
-	echoSrv := httptest.NewServer(echoMux)
-	defer echoSrv.Close()
-	echoDial := makeDial(echoSrv)
-	echoURL := "ws" + echoSrv.URL[4:] + "/echo"
-	echoMsg := []byte(`{"ping":true}`)
-
-	// Each goroutine owns its own dedicated connection — no concurrent sharing.
-	echoWorkers := min(*flagWorkers, 50)
-	echoRes := &result{latencies: make([]int64, 0, echoWorkers*2000)}
-	var echoWg sync.WaitGroup
-	echoDeadline := time.Now().Add(*flagDuration / 2)
-
-	for i := 0; i < echoWorkers; i++ {
-		echoWg.Add(1)
-		go func() {
-			defer echoWg.Done()
-			ws, _, err := echoDial.Dial(echoURL, nil)
-			if err != nil {
-				atomic.AddInt64(&echoRes.errors, 1)
-				return
-			}
-			defer ws.Close()
+	// ── round trip through the hub: send, handler replies, read ────────
+	echoers := dialMany(fanout, "")
+	echoMsg := []byte(`{"type":"msg","channel":"stress.echo","payload":{"ping":true}}`)
+	echoRes := &result{latencies: make([]int64, 0, len(echoers)*2000)}
+	echoDeadline := time.Now().Add(half)
+	for _, ws := range echoers {
+		wg.Add(1)
+		go func(ws *websocket.Conn) {
+			defer wg.Done()
 			for time.Now().Before(echoDeadline) {
 				t := time.Now()
-				_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
+				_ = ws.SetWriteDeadline(t.Add(2 * time.Second))
 				if err := ws.WriteMessage(websocket.TextMessage, echoMsg); err != nil {
 					echoRes.record(0, true)
 					return
 				}
-				_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
-				_, _, err := ws.ReadMessage()
-				echoRes.record(time.Since(t), err != nil)
-				if err != nil {
-					return
+				_ = ws.SetReadDeadline(t.Add(2 * time.Second))
+				for {
+					_, msg, err := ws.ReadMessage()
+					if err != nil {
+						echoRes.record(0, true)
+						return
+					}
+					if bytes.Contains(msg, []byte(`"type":"echo"`)) {
+						break
+					}
 				}
+				echoRes.record(time.Since(t), false)
 			}
-		}()
+		}(ws)
 	}
-	echoWg.Wait()
-	echoRes.report(fmt.Sprintf("Round-trip echo (%d dedicated conns, sequential)", echoWorkers), *flagDuration/2)
-
-	for _, c := range bcastClientConns {
-		c.Close()
-	}
+	wg.Wait()
+	echoRes.report(fmt.Sprintf("Round trip via hub (%d conns, sequential)", len(echoers)), half)
+	closeAll(echoers)
 	fmt.Println()
 }
 
@@ -853,13 +831,6 @@ func runWebSocket() {
 func drainClose(resp *http.Response) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // Silence unused import warning for json in test builds

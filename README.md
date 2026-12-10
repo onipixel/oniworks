@@ -307,7 +307,7 @@ Oni Socket is not just a WebSocket wrapper — it is a full realtime platform:
 
 - **Channel routing** with `{param}` captures
 - **Presence** — know who is online per channel, across nodes, refreshed automatically
-- **Backpressure** — bounded send buffer per connection; a slow client is disconnected and resumes instead of silently missing events; each broadcast is encoded once, and its cost is independent of how many connections the node holds
+- **Backpressure** — bounded send buffer per connection; a slow client is disconnected and resumes instead of silently missing events; each broadcast is encoded once, its cost is independent of how many connections the node holds, and frames queued for a connection go out in a single write
 - **Per-connection auth** (JWT or session, during HTTP upgrade)
 - **Reconnect/resume** with a server-side event buffer: the client re-subscribes and sends `oni:resume` with its last event ID (buffers evict when idle)
 - **Cross-node broadcast** via Oni Memory pub/sub (no Redis required by default) — covered by a real two-node integration test: a broadcast originating on node 2 reaches node 1's clients exactly once. See the [scaling guide](docs/scaling.md).
@@ -427,7 +427,7 @@ a stress smoke runs on every push.
 <details>
 <summary><b>Under concurrent load</b> — the full stress run</summary>
 
-Under concurrent load (`testing/stress`: 50 workers, 8 s per test, Go 1.25, Windows, Ryzen 9 7940HS, client and server in one process). One run on 2026-12-10 against a local PostgreSQL 18:
+Under concurrent load (`testing/stress`: 50 workers, 8 s per test, Go 1.25, Windows, Ryzen 9 7940HS, client and server in one process). One run on 2026-12-10 against a local PostgreSQL 18; the Oni Socket rows are from a later run the same day, after the hub's write path was changed:
 
 | Component | Test | Throughput | p99 latency |
 |---|---|---|---|
@@ -441,13 +441,16 @@ Under concurrent load (`testing/stress`: 50 workers, 8 s per test, Go 1.25, Wind
 | PostgreSQL | SELECT by primary key | **191K qps** | 1.0 ms |
 | PostgreSQL | INSERT | **55K qps** | 2.0 ms |
 | PostgreSQL | Transaction (read + write) | **16.6K tx/s** | 15 ms |
-| WebSocket | Round-trip echo, 50 connections | **385K msg/s** | 1.0 ms |
-| WebSocket | Broadcast delivery | **100% to 50 connections** (129,950 / 129,950) | |
+| Oni Socket | Broadcast fan-out to 50 connections | **3.5M deliveries/s** (69K broadcasts/s) | |
+| Oni Socket | Inbound to a channel handler, 50 connections | **900K msg/s** | |
+| Oni Socket | Round trip through a channel handler, 50 connections | **469K msg/s** | 1.0 ms |
+| Oni Socket | Broadcast delivery | **100%** (13,811,250 / 13,811,250), no connection dropped | |
 
 How to read it:
 
 - The in-process rows include building each test request, so they understate the router; the microbenchmarks above are the router's own cost.
-- The loopback rows (TCP, WebSocket) vary between runs: the WebSocket echo measured between 385K and 504K msg/s on the same day.
+- The Oni Socket rows drive the real hub: `hub.Broadcast` to 50 subscribers as fast as they drain, clients sending to a channel handler, and a send-and-reply through a handler.
+- Numbers move between runs on this laptop. Across four runs the same day the in-process and Oni Memory rows were up to a third lower than shown (Incr between 3.3M and 5.2M ops/s), and broadcast fan-out measured 3.5M to 4.0M deliveries/s.
 - These are Windows numbers. Loopback TCP is cheaper on Linux, so the TCP and WebSocket rows should rise there; a Linux run is planned.
 - Nothing here measures a cluster yet: gossip replication and coordinated operations (locks, compare-and-swap, the shared queue) have no published numbers.
 
