@@ -1,8 +1,12 @@
 package http
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -35,8 +39,8 @@ func (c *Context) ParseUpload(field string, cfg ...UploadConfig) (*UploadedFile,
 	if len(cfg) > 0 {
 		conf = cfg[0]
 	}
-	if err := c.Request.ParseMultipartForm(conf.MaxSize); err != nil {
-		return nil, fmt.Errorf("upload: parse form: %w", err)
+	if err := c.parseMultipart(conf.MaxSize); err != nil {
+		return nil, err
 	}
 	_, fh, err := c.Request.FormFile(field)
 	if err != nil {
@@ -51,8 +55,8 @@ func (c *Context) ParseUploads(field string, cfg ...UploadConfig) ([]*UploadedFi
 	if len(cfg) > 0 {
 		conf = cfg[0]
 	}
-	if err := c.Request.ParseMultipartForm(conf.MaxSize); err != nil {
-		return nil, fmt.Errorf("upload: parse form: %w", err)
+	if err := c.parseMultipart(conf.MaxSize); err != nil {
+		return nil, err
 	}
 	fhs := c.Request.MultipartForm.File[field]
 	if len(fhs) == 0 {
@@ -67,6 +71,21 @@ func (c *Context) ParseUploads(field string, cfg ...UploadConfig) ([]*UploadedFi
 		files = append(files, uf)
 	}
 	return files, nil
+}
+
+// parseMultipart caps the whole request body, not just the in-memory part, so
+// file parts cannot spill unbounded data to temp disk. MaxSize <= 0 = no cap.
+func (c *Context) parseMultipart(maxSize int64) error {
+	if maxSize > 0 {
+		c.Request.Body = http.MaxBytesReader(c.Response, c.Request.Body, maxSize+1<<20) // +1 MB for part headers and other fields
+	}
+	if err := c.Request.ParseMultipartForm(maxSize); err != nil {
+		if errors.As(err, new(*http.MaxBytesError)) {
+			return NewHTTPError(http.StatusRequestEntityTooLarge, "request body too large")
+		}
+		return fmt.Errorf("upload: parse form: %w", err)
+	}
+	return nil
 }
 
 func newUploadedFile(fh *multipart.FileHeader, cfg UploadConfig) (*UploadedFile, error) {
@@ -97,8 +116,9 @@ func newUploadedFile(fh *multipart.FileHeader, cfg UploadConfig) (*UploadedFile,
 	}, nil
 }
 
-// Store saves the uploaded file to the given destination directory.
-// Returns the full path to the saved file.
+// Store saves the uploaded file to the given destination directory. It never
+// overwrites an existing file: on a name clash a random suffix is added before
+// the extension. Returns the full path to the saved file.
 func (uf *UploadedFile) Store(dir string, filename ...string) (string, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", err
@@ -112,8 +132,17 @@ func (uf *UploadedFile) Store(dir string, filename ...string) (string, error) {
 	// Sanitize: remove path separators
 	name = filepath.Base(strings.ReplaceAll(name, "..", ""))
 
+	// O_EXCL: never overwrite another upload; on a name clash add a random suffix.
+	const flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	dest := filepath.Join(dir, name)
-	out, err := os.Create(dest)
+	out, err := os.OpenFile(dest, flags, 0o666)
+	if errors.Is(err, fs.ErrExist) {
+		b := make([]byte, 8)
+		_, _ = rand.Read(b)
+		ext := filepath.Ext(name)
+		dest = filepath.Join(dir, strings.TrimSuffix(name, ext)+"-"+hex.EncodeToString(b)+ext)
+		out, err = os.OpenFile(dest, flags, 0o666)
+	}
 	if err != nil {
 		return "", fmt.Errorf("upload: create dest: %w", err)
 	}

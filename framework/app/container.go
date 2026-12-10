@@ -19,6 +19,7 @@ type Container struct {
 	bindings   map[string]BindingFunc
 	singletons map[string]bool
 	instances  map[string]any
+	building   map[string]*sync.Mutex // per-singleton first-build lock
 	aliases    map[string]string
 	tags       map[string][]string
 
@@ -35,6 +36,7 @@ func NewContainer() *Container {
 		bindings:   make(map[string]BindingFunc),
 		singletons: make(map[string]bool),
 		instances:  make(map[string]any),
+		building:   make(map[string]*sync.Mutex),
 		aliases:    make(map[string]string),
 		tags:       make(map[string][]string),
 		resolving:  make(map[uint64][]string),
@@ -140,18 +142,38 @@ func (c *Container) Make(abstract string) (any, error) {
 	}
 	c.resolving[gid] = append(stack, abstract)
 	c.resolvingMu.Unlock()
+	defer func() {
+		c.resolvingMu.Lock()
+		stack := c.resolving[gid]
+		if len(stack) <= 1 {
+			delete(c.resolving, gid)
+		} else {
+			c.resolving[gid] = stack[:len(stack)-1]
+		}
+		c.resolvingMu.Unlock()
+	}()
+
+	if isSingleton {
+		// Serialize first builds so the factory runs once. Taken after the cycle
+		// check so a self-referencing factory errors instead of self-deadlocking.
+		c.mu.Lock()
+		bmu, ok := c.building[abstract]
+		if !ok {
+			bmu = new(sync.Mutex)
+			c.building[abstract] = bmu
+		}
+		c.mu.Unlock()
+		bmu.Lock()
+		defer bmu.Unlock()
+		c.mu.RLock()
+		inst, ok := c.instances[abstract]
+		c.mu.RUnlock()
+		if ok {
+			return inst, nil
+		}
+	}
 
 	instance, err := factory(c)
-
-	c.resolvingMu.Lock()
-	stack = c.resolving[gid]
-	if len(stack) <= 1 {
-		delete(c.resolving, gid)
-	} else {
-		c.resolving[gid] = stack[:len(stack)-1]
-	}
-	c.resolvingMu.Unlock()
-
 	if err != nil {
 		return nil, fmt.Errorf("container: error building %q: %w", abstract, err)
 	}

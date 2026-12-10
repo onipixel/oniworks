@@ -196,3 +196,34 @@ func TestMultipleParams(t *testing.T) {
 		t.Errorf("expected both IDs in body: %s", body)
 	}
 }
+
+// TestURLEscapesParams verifies URL() path-escapes param values so a value
+// containing "/" (or "?", "#") cannot change the generated path's shape, while
+// a catch-all keeps its slashes.
+func TestURLEscapesParams(t *testing.T) {
+	r := routing.New()
+	noop := func(c *onihttp.Context) error { return nil }
+	r.Get("/posts/:slug", noop).Name("post.show")
+	r.Get("/files/*path", noop).Name("files")
+
+	if got, err := r.URL("post.show", "slug", "a/b?c"); err != nil || got != "/posts/a%2Fb%3Fc" {
+		t.Fatalf("URL(post.show) = %q, %v; want /posts/a%%2Fb%%3Fc", got, err)
+	}
+	if got, err := r.URL("files", "path", "docs/my file.txt"); err != nil || got != "/files/docs/my%20file.txt" {
+		t.Fatalf("URL(files) = %q, %v; want /files/docs/my%%20file.txt", got, err)
+	}
+}
+
+// TestRouterRecordsPattern verifies the matched pattern is exposed on
+// req.Pattern (metrics label requests by it instead of the raw path).
+func TestRouterRecordsPattern(t *testing.T) {
+	r := routing.New()
+	r.Group("/api", func(g *routing.Group) {
+		g.Get("/users/:id", func(c *onihttp.Context) error { return nil })
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/users/42", nil)
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	if req.Pattern != "/api/users/:id" {
+		t.Fatalf("req.Pattern = %q, want /api/users/:id", req.Pattern)
+	}
+}

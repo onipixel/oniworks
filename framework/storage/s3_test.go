@@ -10,7 +10,7 @@ func TestEscapeKey(t *testing.T) {
 	cases := map[string]string{
 		"plain.txt":            "plain.txt",
 		"dir/file name.txt":    "dir/file%20name.txt",
-		"a+b&c#d.txt":          "a+b&c%23d.txt",
+		"a+b&c#d.txt":          "a%2Bb&c%23d.txt",
 		"bucket/key with sp":   "bucket/key%20with%20sp",
 		"nested/dir/keep.jpeg": "nested/dir/keep.jpeg",
 	}
@@ -37,5 +37,13 @@ func TestS3URLEscapesKey(t *testing.T) {
 	u = s.URL("/dir/my report.pdf")
 	if u != "https://cdn.example.com/dir/my%20report.pdf" {
 		t.Fatalf("BaseURL variant = %q", u)
+	}
+}
+
+func TestS3Key(t *testing.T) {
+	for in, want := range map[string]string{"a.png": "a.png", "/a.png": "a.png", "//dir/a.png": "dir/a.png", "": ""} {
+		if got := s3Key(in); got != want {
+			t.Errorf("s3Key(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

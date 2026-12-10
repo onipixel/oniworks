@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/onipixel/oniworks/framework/config"
@@ -52,8 +53,8 @@ func New() *Application {
 func (a *Application) Load(files ...string) *Application {
 	for _, f := range files {
 		ext := filepath.Ext(f)
-		switch ext {
-		case ".env", "":
+		switch {
+		case ext == ".env", ext == "", strings.HasPrefix(filepath.Base(f), ".env"): // .env, .env.local, .env.production
 			if err := config.LoadEnv(f); err != nil {
 				a.failLoad(fmt.Errorf("app: load env file %q: %w", f, err))
 			}

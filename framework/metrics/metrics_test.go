@@ -50,3 +50,39 @@ func TestNormalizePath(t *testing.T) {
 		}
 	}
 }
+
+// TestMiddlewareBoundsPathLabels verifies 404 scans collapse into one
+// "unmatched" series and a recorded route pattern is used as the label.
+func TestMiddlewareBoundsPathLabels(t *testing.T) {
+	r := New()
+	h := r.Middleware(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/posts/hello-world" {
+			req.Pattern = "/posts/:slug" // what the router records on a match
+			return
+		}
+		http.NotFound(w, req)
+	}))
+	for _, p := range []string{"/zzz1", "/zzz2", "/wp-admin", "/posts/hello-world"} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", p, nil))
+	}
+	mfs, err := r.reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]float64{}
+	for _, mf := range mfs {
+		if mf.GetName() != "oni_http_requests_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "path" {
+					got[l.GetValue()] = m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	if len(got) != 2 || got["unmatched"] != 3 || got["/posts/:slug"] != 1 {
+		t.Fatalf("path series = %v, want unmatched:3 and /posts/:slug:1 only", got)
+	}
+}

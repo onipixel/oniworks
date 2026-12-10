@@ -206,3 +206,29 @@ func TestStartNotFoundCreatesFreshSession(t *testing.T) {
 		t.Fatal("expected a fresh session for ErrNotFound")
 	}
 }
+
+// TestRegenerateSingleSetCookie verifies Start+Regenerate (the login flow)
+// emits exactly one session Set-Cookie, carrying the new ID, and leaves other
+// cookies alone.
+func TestRegenerateSingleSetCookie(t *testing.T) {
+	m := newManager()
+	w := httptest.NewRecorder()
+	http.SetCookie(w, &http.Cookie{Name: "other", Value: "x"})
+	sess, err := m.Start(context.Background(), httptest.NewRequest(http.MethodGet, "/", nil), w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Regenerate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	cookies := w.Result().Cookies()
+	for _, c := range cookies {
+		if c.Name == session.DefaultConfig().CookieName {
+			ids = append(ids, c.Value)
+		}
+	}
+	if len(ids) != 1 || ids[0] != sess.ID || len(cookies) != 2 {
+		t.Fatalf("cookies = %v, want one session cookie with new ID %q plus other", cookies, sess.ID)
+	}
+}

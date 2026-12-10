@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -143,6 +144,8 @@ func (r *Router) addRoute(method, pattern string, handler onihttp.HandlerFunc, m
 // URL generates a URL for a named route, substituting params.
 //
 //	r.URL("user.show", "id", "42") → "/users/42"
+//
+// Param values are path-escaped, so "a/b" stays one segment ("a%2Fb").
 func (r *Router) URL(name string, params ...string) (string, error) {
 	r.mu.RLock()
 	cr, ok := r.namedRoutes[name]
@@ -160,11 +163,12 @@ func (r *Router) URL(name string, params ...string) (string, error) {
 		switch {
 		case seg.wild:
 			if v, ok := kv[seg.param]; ok {
-				b.WriteString(v)
+				// A catch-all spans segments: escape each, keep the slashes.
+				b.WriteString(strings.ReplaceAll(url.PathEscape(v), "%2F", "/"))
 			}
 		case seg.param != "":
 			if v, ok := kv[seg.param]; ok {
-				b.WriteString(v)
+				b.WriteString(url.PathEscape(v))
 			} else {
 				return "", fmt.Errorf("router: missing param %q for route %q", seg.param, name)
 			}
@@ -191,14 +195,6 @@ func (r *Router) Routes() []*Route {
 
 // ServeHTTP implements http.Handler so Router can be passed directly to http.Server.
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	// Clean up any multipart temp files spilled to disk once the request ends;
-	// net/http does not remove them automatically.
-	defer func() {
-		if req.MultipartForm != nil {
-			_ = req.MultipartForm.RemoveAll()
-		}
-	}()
-
 	path := req.URL.Path
 	if path == "" {
 		path = "/"
@@ -248,6 +244,8 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// Expose the matched pattern like ServeMux does (metrics labels use it).
+	req.Pattern = matched.pattern
 	if headFallback {
 		w = &headWriter{ResponseWriter: w}
 	}

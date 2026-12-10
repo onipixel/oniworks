@@ -274,9 +274,9 @@ Oni Socket is not just a WebSocket wrapper — it is a full realtime platform:
 
 - **Channel routing** with `{param}` captures
 - **Presence** — know who is online per channel, across nodes, refreshed automatically
-- **Backpressure** — bounded send buffer per connection, slow clients dropped gracefully; broadcast cost is independent of how many connections the node holds
+- **Backpressure** — bounded send buffer per connection; a slow client is disconnected and resumes instead of silently missing events; each broadcast is encoded once, and its cost is independent of how many connections the node holds
 - **Per-connection auth** (JWT or session, during HTTP upgrade)
-- **Reconnect/resume** with server-side event buffer and `last_event_id` replay (buffers evict when idle)
+- **Reconnect/resume** with a server-side event buffer: the client re-subscribes and sends `oni:resume` with its last event ID (buffers evict when idle)
 - **Cross-node broadcast** via Oni Memory pub/sub (no Redis required by default) — covered by a real two-node integration test: a broadcast originating on node 2 reaches node 1's clients exactly once. See the [scaling guide](docs/scaling.md).
 
 ```go
@@ -288,7 +288,11 @@ hub := realtime.New(realtime.Options{
 })
 
 hub.Channel("orders.{userID}", func(conn *realtime.Conn, e *realtime.Event) error {
-    return hub.Push(conn.ID(), &realtime.Event{Type: "order.update", Payload: e.Payload})
+    if e.Type == realtime.EventTypeSubscribe {
+        return nil // handlers also run on subscribe: return an error to deny it
+    }
+    hub.Push(conn.ID(), &realtime.Event{Type: "order.update", Payload: e.Payload})
+    return nil
 })
 
 hub.Presence("room.{id}")  // tracks who's online per room

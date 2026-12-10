@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -12,6 +13,8 @@ import (
 // Job is the interface every queueable job must implement.
 type Job interface {
 	// Handle executes the job. Returning a non-nil error triggers retries.
+	// It must return promptly once ctx is done: a Handle that outlives the
+	// driver's visibility timeout gets the job delivered twice (see Driver).
 	Handle(ctx context.Context) error
 }
 
@@ -88,13 +91,17 @@ func Register(class string, factory func() Job) {
 	registryMu.Unlock()
 }
 
+// ErrUnknownClass is returned (wrapped) by Unmarshal when no job is
+// registered for the payload's class.
+var ErrUnknownClass = errors.New("queue: unknown job class")
+
 // Unmarshal reconstructs a Job from a Payload using the registry.
 func (p *Payload) Unmarshal() (Job, error) {
 	registryMu.RLock()
 	factory, ok := registry[p.Class]
 	registryMu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("queue: unknown job class %q", p.Class)
+		return nil, fmt.Errorf("%w %q", ErrUnknownClass, p.Class)
 	}
 	j := factory()
 	if err := json.Unmarshal(p.Data, j); err != nil {

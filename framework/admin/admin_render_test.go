@@ -15,9 +15,7 @@ import (
 // "content") does not interfere with per-template assertions.
 func renderContent(t *testing.T, src string, data any) string {
 	t.Helper()
-	tmpl := template.New("x").Funcs(template.FuncMap{
-		"seq": func(n int) []int { return make([]int, n) },
-	})
+	tmpl := template.New("x")
 	// Provide a trivial layout so {{template "layout.html" .}} just renders content.
 	template.Must(tmpl.New("layout.html").Parse(`{{block "content" .}}{{end}}`))
 	template.Must(tmpl.New("t").Parse(src))

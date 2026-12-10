@@ -156,7 +156,8 @@ func (b *Builder) buildIncrement(op, col string, by int) (string, []any, error) 
 
 // ─────────────────────────── Bulk insert ───────────────────────────
 
-// InsertMaps inserts multiple rows in a single multi-row VALUES statement.
+// InsertMaps inserts multiple rows in a multi-row VALUES statement (split into
+// several, run in one transaction, past the 65535 bind-parameter limit).
 // All rows must have exactly the same keys — a mismatched row is an error
 // rather than a guess (a union of keys would silently insert NULL/zero values
 // for the missing columns). Column order is sorted for determinism.
@@ -173,16 +174,16 @@ func (b *Builder) InsertMaps(rows []map[string]any) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	rawQ, rawA, err := b.buildInsertMaps(rows)
+	cols, vals, err := b.insertMapsRows(rows)
 	if err != nil {
 		return err
 	}
-	query, args := b.normalizePlaceholders(rawQ, rawA...)
-	_, err = b.db.execContext(b.ctx, query, args...)
-	return err
+	return b.execInsertMulti(cols, vals)
 }
 
-func (b *Builder) buildInsertMaps(rows []map[string]any) (string, []any, error) {
+// insertMapsRows stamps timestamps and lays rows out in sorted column order,
+// rejecting any row whose keys differ from the first.
+func (b *Builder) insertMapsRows(rows []map[string]any) ([]string, [][]any, error) {
 	now := time.Now().UTC()
 	for _, r := range rows {
 		if _, ok := r["created_at"]; !ok {
@@ -200,24 +201,24 @@ func (b *Builder) buildInsertMaps(rows []map[string]any) (string, []any, error) 
 	vals := make([][]any, len(rows))
 	for i, r := range rows {
 		if len(r) != len(cols) {
-			return "", nil, fmt.Errorf("database: InsertMaps: row %d has %d columns, want %d — all rows must share the same keys", i, len(r), len(cols))
+			return nil, nil, fmt.Errorf("database: InsertMaps: row %d has %d columns, want %d — all rows must share the same keys", i, len(r), len(cols))
 		}
 		row := make([]any, len(cols))
 		for j, c := range cols {
 			v, ok := r[c]
 			if !ok {
-				return "", nil, fmt.Errorf("database: InsertMaps: row %d is missing column %q — all rows must share the same keys", i, c)
+				return nil, nil, fmt.Errorf("database: InsertMaps: row %d is missing column %q — all rows must share the same keys", i, c)
 			}
 			row[j] = v
 		}
 		vals[i] = row
 	}
-	query, args := b.buildInsertMulti(cols, vals)
-	return query, args, nil
+	return cols, vals, nil
 }
 
-// InsertMany inserts a slice of structs (or struct pointers) in a single
-// multi-row VALUES statement, reusing the same field metadata as Insert.
+// InsertMany inserts a slice of structs (or struct pointers) in a multi-row
+// VALUES statement (split like InsertMaps when large), reusing the same field
+// metadata as Insert.
 // Auto-increment primary keys are skipped like Insert, and created_at /
 // updated_at time.Time fields are stamped on each element.
 //
@@ -299,10 +300,34 @@ func (b *Builder) InsertMany(src any) error {
 			return err
 		}
 	}
-	query, args := b.buildInsertMulti(cols, vals)
-	query, args = b.normalizePlaceholders(query, args...)
-	_, err = b.db.execContext(b.ctx, query, args...)
-	return err
+	return b.execInsertMulti(cols, vals)
+}
+
+// execInsertMulti runs a multi-row INSERT, split into statements that stay
+// within maxBindParams. When it takes more than one statement they run in one
+// transaction (a savepoint inside an existing one) so the insert stays
+// all-or-nothing like a single statement.
+func (b *Builder) execInsertMulti(cols []string, vals [][]any) error {
+	per := max(1, maxBindParams/len(cols))
+	exec := func(db *DB, rows [][]any) error {
+		query, args := b.buildInsertMulti(cols, rows)
+		query, args = b.normalizePlaceholders(query, args...)
+		_, err := db.execContext(b.ctx, query, args...)
+		return err
+	}
+	if len(vals) <= per {
+		return exec(b.db, vals)
+	}
+	return b.db.TransactionContext(b.ctx, func(tx *DB) error {
+		for len(vals) > 0 {
+			n := min(len(vals), per)
+			if err := exec(tx, vals[:n]); err != nil {
+				return err
+			}
+			vals = vals[n:]
+		}
+		return nil
+	})
 }
 
 // buildInsertMulti assembles a multi-row INSERT ... VALUES (...), (...), ...
@@ -978,8 +1003,7 @@ func (b *Builder) selectOneInto(dest any) (bool, error) {
 	if err := rows.Close(); err != nil {
 		return false, err
 	}
-	callHook(dest, hookAfterFind, b.db)
-	return true, nil
+	return true, callHook(dest, hookAfterFind, b.db)
 }
 
 // execInsertMap stamps timestamps and executes a single-row INSERT from a

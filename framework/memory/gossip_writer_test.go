@@ -194,3 +194,31 @@ func TestGossipDeltaOrderAcrossStores(t *testing.T) {
 	v, _ := s1.Get("ordered")
 	t.Fatalf("final value on receiver = %v, want %d (ordering or delivery broken)", v, n)
 }
+
+// TestExpireReplicatesAcrossStores: a TTL refresh on the origin must reach
+// peers, or their copy expires on the original TTL (presence vanished remotely).
+func TestExpireReplicatesAcrossStores(t *testing.T) {
+	addr1 := freeLoopbackAddr(t)
+	addr2 := freeLoopbackAddr(t)
+
+	s1 := New(Options{NodeID: "exp-n1", BindAddr: addr1, GossipSecret: "s"})
+	defer s1.Shutdown()
+	s2 := New(Options{NodeID: "exp-n2", BindAddr: addr2, GossipSecret: "s", Peers: []string{addr1}})
+	defer s2.Shutdown()
+
+	waitGossipLinked(t, s2, s1)
+	s2.Set("presence", "v", time.Minute)
+	s2.Expire("presence", time.Hour)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s1.mu.RLock()
+		e, ok := s1.data["presence"]
+		s1.mu.RUnlock()
+		if ok && time.Until(e.ExpiresAt) > 30*time.Minute {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("peer never received the refreshed TTL")
+}

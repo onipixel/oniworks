@@ -149,7 +149,7 @@ err := db.Table("posts").
 // Then: SELECT * FROM comments WHERE post_id IN (...)
 ```
 
-> There is no lazy loading. Relations must be explicitly loaded with `With()`.
+> There is no lazy loading. Relations must be explicitly loaded with `With()`. Very large `IN` lists (and `InsertMaps`/`InsertMany` batches) are split to stay under the 65535 bind-parameter limit; split inserts run in one transaction.
 
 ## Transactions
 
@@ -178,7 +178,9 @@ func (u *User) BeforeSave(db *database.DB) error   { return u.validate() }
 func (u *User) AfterFind(db *database.DB) error    { u.FullName = u.FirstName + " " + u.LastName; return nil }
 ```
 
-Full list: `BeforeCreate`, `AfterCreate`, `BeforeSave`, `AfterSave`, `BeforeUpdate`, `AfterUpdate`, `BeforeDelete`, `AfterDelete`, `AfterFind`.
+Full list: `BeforeCreate`, `AfterCreate`, `BeforeSave`, `AfterSave`, `BeforeUpdate`, `AfterUpdate`, `AfterFind`. An `AfterFind` error is returned from `First`/`All`. There are no delete hooks (`Delete` is query-level).
+
+Untagged fields map to snake_case with acronyms kept whole: `AuthorID` → `author_id`, `HTTPCode` → `http_code`.
 
 ## Migrations
 

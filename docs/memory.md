@@ -20,7 +20,7 @@ Oni Memory is a full distributed in-memory KV store with TTL, pub/sub, atomic op
 
 ```go
 mem := memory.New(memory.Options{
-    NodeID:      "node-1",              // unique per process
+    NodeID:      "node-1",              // unique per node, stable across restarts (warns if empty with gossip/Redis)
     BindAddr:    ":7946",               // TCP gossip address
     Peers:       []string{":7947"},     // other nodes
     Persist:     true,                  // snapshot to disk

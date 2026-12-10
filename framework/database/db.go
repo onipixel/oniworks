@@ -210,7 +210,7 @@ func (db *DB) TransactionContext(ctx context.Context, fn func(tx *DB) error) err
 		if _, err := db.tx.ExecContext(ctx, "SAVEPOINT "+savept); err != nil {
 			return fmt.Errorf("database: savepoint: %w", err)
 		}
-		txDB := &DB{sqlDB: db.sqlDB, tx: db.tx, driver: db.driver, grammar: db.grammar, txDepth: db.txDepth + 1, logger: db.logger}
+		txDB := &DB{sqlDB: db.sqlDB, tx: db.tx, driver: db.driver, grammar: db.grammar, txDepth: db.txDepth + 1, logger: db.logger, logLevel: db.logLevel}
 		if err := fn(txDB); err != nil {
 			_, _ = db.tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+savept)
 			return err
@@ -223,7 +223,7 @@ func (db *DB) TransactionContext(ctx context.Context, fn func(tx *DB) error) err
 	if err != nil {
 		return fmt.Errorf("database: begin transaction: %w", err)
 	}
-	txDB := &DB{sqlDB: db.sqlDB, tx: tx, driver: db.driver, grammar: db.grammar, txDepth: 1, logger: db.logger}
+	txDB := &DB{sqlDB: db.sqlDB, tx: tx, driver: db.driver, grammar: db.grammar, txDepth: 1, logger: db.logger, logLevel: db.logLevel}
 
 	defer func() {
 		if r := recover(); r != nil {

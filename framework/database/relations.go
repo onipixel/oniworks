@@ -55,23 +55,16 @@ func loadHasMany(ctx context.Context, db *DB, rv reflect.Value, isSlice bool, re
 		return nil
 	}
 
-	placeholders, args := inPlaceholders(parentPKs)
-	query := fmt.Sprintf("SELECT * FROM %s WHERE %s IN (%s)",
+	query := fmt.Sprintf("SELECT * FROM %s WHERE %s IN (",
 		db.grammar.QuoteIdent(rel.table),
 		db.grammar.QuoteIdent(rel.foreignKey),
-		placeholders,
 	)
-	query = translatePlaceholders(db.driver, query)
-
-	rows, err := db.queryContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
 
 	// Build a map from FK value → []relatedRow
-	related, err := buildFKMap(rows, rel.foreignKey, rel.elemType)
-	if err != nil {
+	related := make(map[any][]reflect.Value)
+	if err := queryInChunks(ctx, db, query, parentPKs, func(rows *sql.Rows) error {
+		return buildFKMap(rows, rel.foreignKey, nil, rel.elemType, related)
+	}); err != nil {
 		return err
 	}
 
@@ -106,22 +99,15 @@ func loadBelongsTo(ctx context.Context, db *DB, rv reflect.Value, isSlice bool, 
 	relInfo := getStructInfo(reflect.New(rel.elemType).Interface())
 	pkCol := relInfo.pkCol
 
-	placeholders, args := inPlaceholders(fkVals)
-	query := fmt.Sprintf("SELECT * FROM %s WHERE %s IN (%s)",
+	query := fmt.Sprintf("SELECT * FROM %s WHERE %s IN (",
 		db.grammar.QuoteIdent(rel.table),
 		db.grammar.QuoteIdent(pkCol),
-		placeholders,
 	)
-	query = translatePlaceholders(db.driver, query)
 
-	rows, err := db.queryContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	related, err := buildPKMap(rows, pkCol, rel.elemType)
-	if err != nil {
+	related := make(map[any]reflect.Value)
+	if err := queryInChunks(ctx, db, query, fkVals, func(rows *sql.Rows) error {
+		return buildPKMap(rows, pkCol, rel.elemType, related)
+	}); err != nil {
 		return err
 	}
 
@@ -131,36 +117,61 @@ func loadBelongsTo(ctx context.Context, db *DB, rv reflect.Value, isSlice bool, 
 }
 
 // loadManyToMany: via join table (e.g. Post many-to-many Tags).
+// The pivot's parent key is selected as an extra first column and read on its
+// own — the related struct (Tag) has no post_id field to group by.
 func loadManyToMany(ctx context.Context, db *DB, rv reflect.Value, isSlice bool, rel relationDef, info *structInfo) error {
 	parentPKs := collectPKs(rv, isSlice, info)
 	if len(parentPKs) == 0 {
 		return nil
 	}
 
-	placeholders, args := inPlaceholders(parentPKs)
+	relPK := getStructInfo(reflect.New(rel.elemType).Interface()).pkCol
+	if relPK == "" {
+		relPK = "id"
+	}
 	query := fmt.Sprintf(
-		"SELECT jt.%s, r.* FROM %s jt JOIN %s r ON jt.%s = r.id WHERE jt.%s IN (%s)",
+		"SELECT jt.%s, r.* FROM %s jt JOIN %s r ON jt.%s = r.%s WHERE jt.%s IN (",
 		db.grammar.QuoteIdent(rel.joinKey),
 		db.grammar.QuoteIdent(rel.joinTable),
 		db.grammar.QuoteIdent(rel.table),
 		db.grammar.QuoteIdent(rel.refKey),
+		db.grammar.QuoteIdent(relPK),
 		db.grammar.QuoteIdent(rel.joinKey),
-		placeholders,
 	)
-	query = translatePlaceholders(db.driver, query)
 
-	rows, err := db.queryContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	related, err := buildFKMap(rows, rel.joinKey, rel.elemType)
-	if err != nil {
+	pivotType := reflect.ValueOf(parentPKs[0]).Type()
+	related := make(map[any][]reflect.Value)
+	if err := queryInChunks(ctx, db, query, parentPKs, func(rows *sql.Rows) error {
+		return buildFKMap(rows, "", pivotType, rel.elemType, related)
+	}); err != nil {
 		return err
 	}
 
 	assignHasMany(rv, isSlice, info, rel, related)
+	return nil
+}
+
+// maxBindParams is the most bind parameters one statement may carry on both
+// Postgres and MySQL (a 16-bit count in each wire protocol).
+const maxBindParams = 65535
+
+// queryInChunks runs query — which must end in "IN (" — once per chunk of keys
+// so no statement exceeds maxBindParams, passing each result set to scan.
+func queryInChunks(ctx context.Context, db *DB, query string, keys []any, scan func(*sql.Rows) error) error {
+	for len(keys) > 0 {
+		n := min(len(keys), maxBindParams)
+		placeholders, args := inPlaceholders(keys[:n])
+		keys = keys[n:]
+		rows, err := db.queryContext(ctx, translatePlaceholders(db.driver, query+placeholders+")"), args...)
+		if err != nil {
+			return err
+		}
+		err = scan(rows)
+		_ = rows.Close()
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -231,50 +242,62 @@ func normalizeRelKey(v any) any {
 	return v
 }
 
-func buildFKMap(rows *sql.Rows, fkCol string, elemType reflect.Type) (map[any][]reflect.Value, error) {
+// buildFKMap scans related rows into result, grouped by fkCol. When pivotType
+// is non-nil the group key is instead read from the first column (a pivot
+// key, scanned as the parent PK's type) and the remaining columns fill the struct.
+func buildFKMap(rows *sql.Rows, fkCol string, pivotType reflect.Type, elemType reflect.Type, result map[any][]reflect.Value) error {
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return err
+	}
+	var pivot reflect.Value
+	var lead []any
+	if pivotType != nil {
+		pivot = reflect.New(pivotType)
+		lead = []any{pivot.Interface()}
+		cols = cols[1:]
 	}
 	// Resolve struct metadata and scan targets once per result set, not per row.
 	info := getStructInfo(reflect.New(elemType).Interface())
 	binder := newRowBinder(cols, elemType, info)
 	fkIdx, hasFK := info.fields[fkCol]
-	result := make(map[any][]reflect.Value)
+	dest := append(lead, make([]any, len(cols))...)
 	for rows.Next() {
 		elem := reflect.New(elemType).Elem()
 		// The nullable scanners tolerate NULL columns in related rows (a raw
 		// field address would fail the whole load on the first NULL).
-		if err := rows.Scan(binder.bind(elem)...); err != nil {
-			return nil, err
+		copy(dest[len(lead):], binder.bind(elem))
+		if err := rows.Scan(dest...); err != nil {
+			return err
 		}
 		var fkVal any
-		if hasFK {
+		if pivotType != nil {
+			fkVal = normalizeRelKey(pivot.Elem().Interface())
+		} else if hasFK {
 			fkVal = normalizeRelKey(elem.FieldByIndex(fkIdx).Interface())
 		}
 		result[fkVal] = append(result[fkVal], elem)
 	}
-	return result, rows.Err()
+	return rows.Err()
 }
 
-func buildPKMap(rows *sql.Rows, pkCol string, elemType reflect.Type) (map[any]reflect.Value, error) {
+func buildPKMap(rows *sql.Rows, pkCol string, elemType reflect.Type, result map[any]reflect.Value) error {
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	info := getStructInfo(reflect.New(elemType).Interface())
 	binder := newRowBinder(cols, elemType, info)
 	pkIdx := info.fields[pkCol]
-	result := make(map[any]reflect.Value)
 	for rows.Next() {
 		elem := reflect.New(elemType).Elem()
 		if err := rows.Scan(binder.bind(elem)...); err != nil {
-			return nil, err
+			return err
 		}
 		pkVal := normalizeRelKey(elem.FieldByIndex(pkIdx).Interface())
 		result[pkVal] = elem
 	}
-	return result, rows.Err()
+	return rows.Err()
 }
 
 func assignHasMany(rv reflect.Value, isSlice bool, info *structInfo, rel relationDef, related map[any][]reflect.Value) {
@@ -318,4 +341,3 @@ func assignBelongsTo(rv reflect.Value, isSlice bool, info *structInfo, rel relat
 		}
 	}
 }
-

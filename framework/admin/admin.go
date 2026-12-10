@@ -326,6 +326,7 @@ func (p *Panel) handleList(w http.ResponseWriter, r *http.Request, res *Resource
 		p.serverError(w, r, "list query failed", res.Slug, err)
 		return
 	}
+	textify(rows...)
 
 	p.render(w, "list.html", map[string]any{
 		"Title":    p.title,
@@ -414,6 +415,7 @@ func (p *Panel) handleEdit(w http.ResponseWriter, req *http.Request, res *Resour
 		p.serverError(w, req, "load failed", res.Slug, err)
 		return
 	}
+	textify(row)
 	p.render(w, "form.html", map[string]any{
 		"Title":     p.title,
 		"Resource":  res,
@@ -461,10 +463,23 @@ func (p *Panel) APIHandler() http.Handler {
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal error"})
 				return
 			}
+			textify(rows...)
 			writeJSON(w, http.StatusOK, rows)
 		}))
 	}
 	return mux
+}
+
+// textify turns []byte values into strings for display: MySQL returns text
+// columns as []byte in map scans (Postgres already returns string).
+func textify(rows ...map[string]any) {
+	for _, row := range rows {
+		for k, v := range row {
+			if b, ok := v.([]byte); ok {
+				row[k] = string(b)
+			}
+		}
+	}
 }
 
 // ─────────────────────────── Templates ────────────────────────────
@@ -497,13 +512,6 @@ func buildTemplates() map[string]*template.Template {
 		"json": func(v any) string {
 			b, _ := json.MarshalIndent(v, "", "  ")
 			return string(b)
-		},
-		"seq": func(n int) []int {
-			s := make([]int, n)
-			for i := range s {
-				s[i] = i + 1
-			}
-			return s
 		},
 	})
 	template.Must(base.New("layout.html").Parse(layoutTmpl))

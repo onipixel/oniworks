@@ -11,8 +11,8 @@
  *   socket.channel("chat.general").send("chat.message", { text: "hey!" })
  *
  * Features: channel subscribe/unsubscribe, typed event listeners, auto-reconnect
- * with exponential backoff, reconnect/resume via last_event_id (no missed
- * events), heartbeat ping/pong, and presence helpers.
+ * with exponential backoff, resume via oni:resume (no missed events), and a
+ * heartbeat that reconnects when the server goes silent.
  */
 
 /** The wire envelope exchanged with the server. */
@@ -46,7 +46,8 @@ export interface OniSocketOptions {
   reconnectBaseMs?: number;
   /** Max reconnect delay in ms (default: 10000). */
   reconnectMaxMs?: number;
-  /** Heartbeat interval in ms; 0 disables (default: 25000). */
+  /** Heartbeat interval in ms; the socket reconnects after 2 intervals with no
+   * frame from the server. 0 disables (default: 25000). */
   heartbeatMs?: number;
   /** Inject a WebSocket implementation (for Node/testing). Defaults to global. */
   WebSocket?: any;
@@ -91,16 +92,6 @@ export class Channel {
     this.ensureSubscribed();
     this.socket._send({ type, channel: this.name, payload });
     return this;
-  }
-
-  /** Presence convenience: fire cb when members join this channel. */
-  joining(cb: (e: OniEvent) => void): this {
-    return this.on("presence.join", cb);
-  }
-
-  /** Presence convenience: fire cb when members leave this channel. */
-  leaving(cb: (e: OniEvent) => void): this {
-    return this.on("presence.leave", cb);
   }
 
   /** Unsubscribe and drop all listeners. */
@@ -149,6 +140,7 @@ export class OniSocket {
   private seenPos = 0;
   private reconnectAttempts = 0;
   private heartbeat: any = null;
+  private lastRecv = 0;
   private closedByUser = false;
   private state: ConnectionState = "closed";
 
@@ -220,6 +212,7 @@ export class OniSocket {
   }
 
   private onMessage(data: any): void {
+    this.lastRecv = Date.now();
     let e: OniEvent;
     try {
       e = JSON.parse(typeof data === "string" ? data : data.toString());
@@ -265,7 +258,14 @@ export class OniSocket {
   private startHeartbeat(): void {
     if (!this.opts.heartbeatMs) return;
     this.stopHeartbeat();
+    this.lastRecv = Date.now();
     this.heartbeat = setInterval(() => {
+      // Nothing (not even a pong) for 2 intervals: the link is dead even if the
+      // socket hasn't noticed. Closing it triggers onclose → reconnect.
+      if (Date.now() - this.lastRecv > 2 * this.opts.heartbeatMs!) {
+        this.ws?.close();
+        return;
+      }
       this._send({ type: SYS.Ping });
     }, this.opts.heartbeatMs);
   }
@@ -284,10 +284,7 @@ export class OniSocket {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       url = `${proto}//${location.host}${url}`;
     }
-    const params: string[] = [];
-    if (this.opts.token) params.push(`token=${encodeURIComponent(this.opts.token)}`);
-    if (this.lastEventID) params.push(`last_event_id=${encodeURIComponent(this.lastEventID)}`);
-    if (params.length) url += (url.includes("?") ? "&" : "?") + params.join("&");
+    if (this.opts.token) url += (url.includes("?") ? "&" : "?") + `token=${encodeURIComponent(this.opts.token)}`;
     return url;
   }
 

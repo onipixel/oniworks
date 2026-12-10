@@ -167,6 +167,20 @@ func TestURL(t *testing.T) {
 	}
 }
 
+func TestURLCleansAndEscapes(t *testing.T) {
+	disk := newLocalDisk(t)
+	for in, want := range map[string]string{
+		"../a.png":           "https://cdn.example.com/a.png",
+		"/x/../../etc/a.png": "https://cdn.example.com/etc/a.png",
+		"a#1.png":            "https://cdn.example.com/a%231.png",
+		"dir/my file+1.png":  "https://cdn.example.com/dir/my%20file%2B1.png",
+	} {
+		if got := disk.URL(in); got != want {
+			t.Errorf("URL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestSignedURLUnsupported is the fake-signed-URL regression: the local driver
 // must refuse to hand out a permanent unsigned URL under the "signed" name.
 func TestSignedURLUnsupported(t *testing.T) {

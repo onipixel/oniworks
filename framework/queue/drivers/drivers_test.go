@@ -57,6 +57,17 @@ func TestMemoryCrashReapCountsAttempts(t *testing.T) {
 	}
 }
 
+func TestMemoryDeadLettersCapped(t *testing.T) {
+	d := NewMemory()
+	for i := 0; i < maxDead+5; i++ {
+		_ = d.Dead(context.Background(), &queue.Payload{ID: strconv.Itoa(i)})
+	}
+	dl := d.DeadLetters()
+	if len(dl) != maxDead || dl[0].ID != "5" || dl[len(dl)-1].ID != strconv.Itoa(maxDead+4) {
+		t.Fatalf("len=%d first=%s last=%s, want the newest %d", len(dl), dl[0].ID, dl[len(dl)-1].ID, maxDead)
+	}
+}
+
 type crashJob struct{}
 
 var crashJobRan atomic.Bool

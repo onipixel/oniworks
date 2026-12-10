@@ -55,12 +55,12 @@ func TestClockConcurrentDeterministic(t *testing.T) {
 	}
 }
 
-// TestClockEqualIdentical verifies identical clocks are Equal (concurrent).
-func TestClockEqualIdentical(t *testing.T) {
+// TestClockIdenticalNeitherAfter verifies identical clocks don't beat each other.
+func TestClockIdenticalNeitherAfter(t *testing.T) {
 	a := ClockValue{NodeID: "a", TS: 3, Vector: map[string]uint64{"a": 3}}
 	b := ClockValue{NodeID: "a", TS: 3, Vector: map[string]uint64{"a": 3}}
-	if !a.Equal(b) {
-		t.Fatal("identical clocks should be Equal")
+	if a.After(b) || b.After(a) {
+		t.Fatal("identical clocks must not be After each other")
 	}
 }
 

@@ -6,6 +6,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -22,6 +23,13 @@ import (
 // Dead is called for it; if the worker crashes before that, the driver's
 // reaper re-queues the payload once its visibility timeout expires. This gives
 // at-least-once semantics instead of losing jobs on crash.
+//
+// shortcut: reservations carry no per-pop token, so if a Handle ignores ctx
+// and outlives the visibility timeout, the job is redelivered and the first
+// worker's late Ack/Release/Dead clears the second worker's reservation.
+// Jobs must honor ctx (the manager's 5-minute job timeout is below
+// drivers.DefaultVisibility); add a token compare-and-clear if a driver needs
+// to tolerate jobs that don't, or Visibility is set below the job timeout.
 type Driver interface {
 	// Push enqueues a payload on the named queue.
 	Push(ctx context.Context, queue string, p *Payload) error
@@ -36,7 +44,8 @@ type Driver interface {
 	// Dead moves a failed payload to the dead-letter queue (clearing its reservation).
 	Dead(ctx context.Context, p *Payload) error
 	// Release re-queues a payload with an updated AvailableAt for retry
-	// (clearing its reservation).
+	// (clearing its reservation). It stores p.Attempts as the attempt count,
+	// so a caller that decrements it gives the attempt back.
 	Release(ctx context.Context, p *Payload, delay time.Duration) error
 }
 
@@ -190,18 +199,30 @@ func (m *Manager) process(p *Payload) {
 		return
 	}
 
+	// An unknown class is retried (counting toward MaxAttempts): during a
+	// rolling deploy an old worker may pop a job class only new workers know.
 	job, err := p.Unmarshal()
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrUnknownClass) {
 		m.logger.Error("queue: failed to unmarshal job, sending to dead-letter", "id", p.ID, "error", err)
 		m.dead(p)
 		return
 	}
+	if err == nil {
+		ctx, cancel := context.WithTimeout(m.ctx, 5*time.Minute)
+		err = safeHandle(ctx, job)
+		cancel()
+	}
 
-	ctx, cancel := context.WithTimeout(m.ctx, 5*time.Minute)
-	defer cancel()
-
-	if err := safeHandle(ctx, job); err != nil {
+	if err != nil {
 		m.logger.Warn("queue: job failed", "id", p.ID, "class", p.Class, "attempt", p.Attempts, "error", err)
+
+		// Stop cancelled the job's ctx: requeue it now and give the attempt
+		// back, so redeploys don't back off and dead-letter a healthy job.
+		if job != nil && m.ctx.Err() != nil {
+			p.Attempts--
+			m.release(p, 0)
+			return
+		}
 
 		if p.Attempts >= p.MaxAttempts {
 			m.logger.Error("queue: job exceeded max attempts, dead-lettering", "id", p.ID)
@@ -211,12 +232,7 @@ func (m *Manager) process(p *Payload) {
 
 		// Exponential backoff: 2^attempt seconds, capped so large MaxAttempts
 		// can't overflow the shift or schedule an absurd delay.
-		backoff := backoffFor(p.Attempts)
-		gctx, gcancel := graceContext()
-		if rerr := m.driver.Release(gctx, p, backoff); rerr != nil {
-			m.logger.Error("queue: release (requeue) failed", "id", p.ID, "error", rerr)
-		}
-		gcancel()
+		m.release(p, backoffFor(p.Attempts))
 		return
 	}
 
@@ -229,6 +245,14 @@ func (m *Manager) process(p *Payload) {
 	gcancel()
 
 	m.logger.Debug("queue: job succeeded", "id", p.ID, "class", p.Class)
+}
+
+func (m *Manager) release(p *Payload, delay time.Duration) {
+	gctx, gcancel := graceContext()
+	defer gcancel()
+	if rerr := m.driver.Release(gctx, p, delay); rerr != nil {
+		m.logger.Error("queue: release (requeue) failed", "id", p.ID, "error", rerr)
+	}
 }
 
 func (m *Manager) dead(p *Payload) {

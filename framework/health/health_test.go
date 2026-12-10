@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/onipixel/oniworks/framework/health"
 )
@@ -136,5 +137,42 @@ func TestPingCheck(t *testing.T) {
 	result := check.Fn(context.Background())
 	if result.Status != health.StatusPass {
 		t.Errorf("ping: got %q", result.Status)
+	}
+}
+
+// TestPanickingCheckFails verifies a panicking check is reported as a failure
+// instead of crashing the process.
+func TestPanickingCheckFails(t *testing.T) {
+	r := health.New("1.0.0")
+	r.Register("boom", func(ctx context.Context) health.Result { panic("kaboom") })
+	r.Register("ok", func(ctx context.Context) health.Result { return health.Result{Status: health.StatusPass} })
+
+	resp := r.Run(context.Background())
+	if got := resp.Checks["boom"]; got.Status != health.StatusFail || got.Message != "check panicked: kaboom" {
+		t.Fatalf("boom = %+v, want fail with panic message", got)
+	}
+	if resp.Status != health.StatusFail || resp.Checks["ok"].Status != health.StatusPass {
+		t.Fatalf("resp = %+v", resp)
+	}
+}
+
+// TestHungCheckTimesOut verifies Run returns when ctx expires even if a check
+// ignores ctx, reporting the unfinished check as failed.
+func TestHungCheckTimesOut(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	r := health.New("1.0.0")
+	r.Register("hung", func(ctx context.Context) health.Result { <-block; return health.Result{Status: health.StatusPass} })
+	r.Register("ok", func(ctx context.Context) health.Result { return health.Result{Status: health.StatusPass} })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	resp := r.Run(ctx)
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("Run did not return after ctx deadline")
+	}
+	if resp.Checks["hung"].Status != health.StatusFail || resp.Checks["ok"].Status != health.StatusPass {
+		t.Fatalf("checks = %+v, want hung=fail ok=pass", resp.Checks)
 	}
 }

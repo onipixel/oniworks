@@ -12,13 +12,10 @@ import "reflect"
 //     BeforeSave → BeforeUpdate → UPDATE → AfterUpdate → AfterSave.
 //     Builder.Update(Map) does NOT fire them: it operates on a column map
 //     with no model instance to call methods on.
-//   - AfterFind — fired by Builder.First (single struct) and Builder.Get
-//     (each slice element).
-//   - BeforeDelete / AfterDelete — NEVER fired automatically. Builder.Delete
-//     and ForceDelete are query-level operations with no model instance.
-//     The constants and callHook cases are kept so models compile against a
-//     stable hook vocabulary and callers can invoke them manually via
-//     callHook if they hold the model.
+//   - AfterFind — fired by Builder.First (single struct) and Builder.All
+//     (each slice element); a hook error is returned from the call.
+//   - There are no delete hooks: Builder.Delete and ForceDelete are
+//     query-level operations with no model instance to call methods on.
 const (
 	hookBeforeCreate = "BeforeCreate"
 	hookAfterCreate  = "AfterCreate"
@@ -26,8 +23,6 @@ const (
 	hookAfterSave    = "AfterSave"
 	hookBeforeUpdate = "BeforeUpdate"
 	hookAfterUpdate  = "AfterUpdate"
-	hookBeforeDelete = "BeforeDelete"
-	hookAfterDelete  = "AfterDelete"
 	hookAfterFind    = "AfterFind"
 )
 
@@ -39,8 +34,6 @@ func callHook(v any, hook string, db *DB) error {
 	type afterSave interface{ AfterSave(*DB) error }
 	type beforeUpdate interface{ BeforeUpdate(*DB) error }
 	type afterUpdate interface{ AfterUpdate(*DB) error }
-	type beforeDelete interface{ BeforeDelete(*DB) error }
-	type afterDelete interface{ AfterDelete(*DB) error }
 	type afterFind interface{ AfterFind(*DB) error }
 
 	switch hook {
@@ -68,14 +61,6 @@ func callHook(v any, hook string, db *DB) error {
 		if h, ok := v.(afterUpdate); ok {
 			return h.AfterUpdate(db)
 		}
-	case hookBeforeDelete:
-		if h, ok := v.(beforeDelete); ok {
-			return h.BeforeDelete(db)
-		}
-	case hookAfterDelete:
-		if h, ok := v.(afterDelete); ok {
-			return h.AfterDelete(db)
-		}
 	case hookAfterFind:
 		if h, ok := v.(afterFind); ok {
 			return h.AfterFind(db)
@@ -84,10 +69,11 @@ func callHook(v any, hook string, db *DB) error {
 	return nil
 }
 
-// callSliceHook calls AfterFind on every element of a slice pointer.
-func callSliceHook(slicePtr any, hook string, db *DB) {
+// callSliceHook calls AfterFind on every element of a slice pointer, stopping
+// at the first error.
+func callSliceHook(slicePtr any, hook string, db *DB) error {
 	if hook != hookAfterFind {
-		return
+		return nil
 	}
 	type afterFind interface{ AfterFind(*DB) error }
 	rv := reflect.ValueOf(slicePtr)
@@ -95,7 +81,7 @@ func callSliceHook(slicePtr any, hook string, db *DB) {
 		rv = rv.Elem()
 	}
 	if rv.Kind() != reflect.Slice {
-		return
+		return nil
 	}
 	for i := 0; i < rv.Len(); i++ {
 		elem := rv.Index(i)
@@ -109,7 +95,10 @@ func callSliceHook(slicePtr any, hook string, db *DB) {
 			continue
 		}
 		if h, ok := iface.(afterFind); ok {
-			_ = h.AfterFind(db)
+			if err := h.AfterFind(db); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }

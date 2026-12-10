@@ -6,7 +6,6 @@ package deploy
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -224,51 +223,6 @@ func (m *Manager) writeCaddyfile() (string, error) {
 		return "", fmt.Errorf("deploy: write caddyfile: %w", err)
 	}
 	return path, nil
-}
-
-// GenerateCaddyJSON generates a Caddy JSON config (useful for advanced scenarios).
-func (m *Manager) GenerateCaddyJSON() ([]byte, error) {
-	apps := map[string]any{
-		"http": map[string]any{
-			"servers": map[string]any{
-				"srv0": map[string]any{
-					"listen": []string{":443"},
-					"routes": []map[string]any{
-						{
-							"handle": []map[string]any{
-								{
-									"handler": "reverse_proxy",
-									"upstreams": []map[string]any{
-										{"dial": m.cfg.AppAddr},
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	if m.cfg.Domain != "" {
-		apps["tls"] = map[string]any{
-			"automation": map[string]any{
-				"policies": []map[string]any{
-					{
-						"subjects": []string{m.cfg.Domain},
-						"issuers": []map[string]any{
-							{
-								"module": "acme",
-								"email":  m.cfg.Email,
-							},
-						},
-					},
-				},
-			},
-		}
-	}
-
-	return json.MarshalIndent(map[string]any{"apps": apps}, "", "  ")
 }
 
 // ─────────────────────────── Log writer ───────────────────────────

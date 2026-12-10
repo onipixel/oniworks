@@ -14,6 +14,9 @@ import (
 // delivered twice.
 const DefaultVisibility = 10 * time.Minute
 
+// maxDead caps the dead-letter list; the oldest entries are dropped beyond it.
+const maxDead = 10000
+
 // reservation tracks one in-flight payload.
 type reservation struct {
 	p        *queue.Payload
@@ -101,6 +104,9 @@ func (m *Memory) Dead(_ context.Context, p *queue.Payload) error {
 	m.mu.Lock()
 	delete(m.inflight, p.ID)
 	m.dead = append(m.dead, p)
+	if len(m.dead) > maxDead {
+		m.dead = m.dead[len(m.dead)-maxDead:]
+	}
 	m.mu.Unlock()
 	return nil
 }
@@ -114,7 +120,8 @@ func (m *Memory) Release(_ context.Context, p *queue.Payload, delay time.Duratio
 	return nil
 }
 
-// DeadLetters returns all dead-lettered payloads (for testing/inspection).
+// DeadLetters returns the dead-lettered payloads, oldest first, up to the
+// newest maxDead (for testing/inspection).
 func (m *Memory) DeadLetters() []*queue.Payload {
 	m.mu.Lock()
 	defer m.mu.Unlock()

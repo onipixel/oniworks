@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// Schema is the migration schema builder. It collects DDL statements and executes them
-// atomically when execute() is called.
+// Schema is the migration schema builder. It collects DDL statements; the
+// Migrator executes them inside its batch transaction.
 type Schema struct {
 	db     *sql.DB
 	driver string
@@ -81,23 +81,6 @@ func (s *Schema) HasTable(ctx context.Context, table string) (bool, error) {
 // uses it to run a whole batch inside one transaction instead of committing
 // each migration independently.
 func (s *Schema) Statements() []string { return s.stmts }
-
-func (s *Schema) execute(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	for _, stmt := range s.stmts {
-		if stmt == "" {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("migrations: %w\nSQL: %s", err, stmt)
-		}
-	}
-	return tx.Commit()
-}
 
 func (s *Schema) dropSQL(table string, ifExists bool) string {
 	qt := quoteIdent(s.driver, table)

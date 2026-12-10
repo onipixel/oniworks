@@ -46,6 +46,25 @@ func TestSinceReplaysWindowWhenMarkerAgedOut(t *testing.T) {
 	}
 }
 
+// TestSinceForeignIDReplaysOnlyNewer: the client sends one last ID for all its
+// channels, so a channel that never held that ID must replay only newer events
+// (it used to replay its whole window).
+func TestSinceForeignIDReplaysOnlyNewer(t *testing.T) {
+	eb := NewEventBuffer(100, time.Minute)
+	now := time.Now().Unix()
+	eb.Push("b", &Event{ID: newEventID(), Ts: now})
+	last := newEventID() // the client's last event, seen on another channel
+	newer := &Event{ID: newEventID(), Ts: now}
+	eb.Push("b", newer)
+
+	if got := eb.Since("b", last); len(got) != 1 || got[0] != newer {
+		t.Fatalf("expected only the newer event, got %v", ids(got))
+	}
+	if got := eb.Since("b", newEventID()); len(got) != 0 {
+		t.Fatalf("nothing is newer than a fresh ID, got %v", ids(got))
+	}
+}
+
 func ids(evs []*Event) []string {
 	out := make([]string, len(evs))
 	for i, e := range evs {

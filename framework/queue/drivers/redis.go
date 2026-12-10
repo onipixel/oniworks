@@ -60,12 +60,13 @@ func (r *Redis) visibility() time.Duration {
 	return DefaultVisibility
 }
 
-// promoteScript atomically moves due delayed jobs to the ready list. Because the
+// promoteScript atomically moves due delayed jobs to the ready list, at most 100
+// per call so a burst cannot block the shared Redis (each Pop moves more). Because the
 // whole script runs atomically in Redis, two workers cannot both promote the
 // same job: only the EVAL whose ZREM actually removes the member performs the
 // LPUSH, so a delayed job is enqueued exactly once.
 var promoteScript = redis.NewScript(`
-local items = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+local items = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 100)
 local moved = 0
 for _, item in ipairs(items) do
   if redis.call('ZREM', KEYS[1], item) == 1 then
@@ -91,10 +92,10 @@ return {item, redis.call('HINCRBY', KEYS[4], id, 1)}
 `)
 
 // reapScript atomically requeues reservations whose visibility deadline has
-// passed (worker crashed or hung).
+// passed (worker crashed or hung), at most 100 per call.
 // KEYS: processing zset, reserved hash, ready list. ARGV: now.
 var reapScript = redis.NewScript(`
-local ids = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+local ids = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 100)
 local moved = 0
 for _, id in ipairs(ids) do
   if redis.call('ZREM', KEYS[1], id) == 1 then
@@ -192,6 +193,7 @@ func (r *Redis) Dead(ctx context.Context, p *queue.Payload) error {
 	}
 	_, err = r.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
 		tx.LPush(ctx, deadQueue, string(data))
+		tx.LTrim(ctx, deadQueue, 0, maxDead-1)
 		clearReservation(ctx, tx, p)
 		tx.HDel(ctx, attemptsKey(p.Queue), p.ID)
 		return nil
@@ -199,7 +201,8 @@ func (r *Redis) Dead(ctx context.Context, p *queue.Payload) error {
 	return err
 }
 
-// Release requeues p; its attempt counter is kept so the next Pop continues it.
+// Release requeues p and stores p.Attempts as its attempt counter, so the next
+// Pop continues from it.
 func (r *Redis) Release(ctx context.Context, p *queue.Payload, delay time.Duration) error {
 	p.AvailableAt = time.Now().Add(delay)
 	_, err := r.client.TxPipelined(ctx, func(tx redis.Pipeliner) error {
@@ -207,12 +210,14 @@ func (r *Redis) Release(ctx context.Context, p *queue.Payload, delay time.Durati
 			return err
 		}
 		clearReservation(ctx, tx, p)
+		tx.HSet(ctx, attemptsKey(p.Queue), p.ID, p.Attempts)
 		return nil
 	})
 	return err
 }
 
-// DeadLetters returns up to n dead-lettered payloads.
+// DeadLetters returns up to n dead-lettered payloads, newest first (the list
+// keeps the newest maxDead).
 func (r *Redis) DeadLetters(ctx context.Context, n int64) ([]*queue.Payload, error) {
 	items, err := r.client.LRange(ctx, deadQueue, 0, n-1).Result()
 	if err != nil {

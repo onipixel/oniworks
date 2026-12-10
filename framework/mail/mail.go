@@ -36,7 +36,7 @@ type Config struct {
 	Password   string
 	FromName   string
 	FromAddr   string
-	Encryption string // "tls", "starttls", "none"  (default: "tls")
+	Encryption string // "tls", "starttls", "none"  (default: "starttls" on port 587, else "tls")
 	Timeout    time.Duration
 }
 
@@ -57,6 +57,9 @@ func New(cfg Config, logger ...*slog.Logger) *Mailer {
 	}
 	if cfg.Encryption == "" {
 		cfg.Encryption = "tls"
+		if cfg.Port == 587 { // submission port speaks STARTTLS; implicit TLS there just times out
+			cfg.Encryption = "starttls"
+		}
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 15 * time.Second
@@ -86,9 +89,9 @@ func NewFromConfig(cfg *config.Config, logger ...*slog.Logger) *Mailer {
 		Password:   cfg.String("mail.password", ""),
 		FromAddr:   cfg.String("mail.from", "noreply@app.com"),
 		FromName:   cfg.String("mail.from_name", "App"),
-		// Default to TLS (matching New) so a missing mail.encryption setting does
-		// not silently send SMTP AUTH credentials in cleartext.
-		Encryption: cfg.String("mail.encryption", "tls"),
+		// Unset resolves in New to STARTTLS on 587, else TLS, so a missing
+		// mail.encryption never sends SMTP AUTH credentials in cleartext.
+		Encryption: cfg.String("mail.encryption", ""),
 	}, logger...)
 }
 
@@ -204,6 +207,27 @@ func (m *Mailer) LoadTemplates(dir string) error {
 }
 
 // ─────────────────────────── Message builder ──────────────────────
+
+// WithTransport replaces the Mailer's transport, e.g. with a test fake.
+// Call it during setup, before the Mailer is used concurrently.
+func (m *Mailer) WithTransport(t Transport) *Mailer {
+	m.transport = t
+	return m
+}
+
+// Read accessors, so a Transport outside this package can see what to send.
+
+// Recipients returns the To addresses.
+func (m *Message) Recipients() []string { return m.to }
+
+// SubjectLine returns the subject.
+func (m *Message) SubjectLine() string { return m.subject }
+
+// HTMLBody returns the HTML body.
+func (m *Message) HTMLBody() string { return m.html }
+
+// TextBody returns the plain-text body.
+func (m *Message) TextBody() string { return m.text }
 
 // Message is a fluent email message.
 type Message struct {

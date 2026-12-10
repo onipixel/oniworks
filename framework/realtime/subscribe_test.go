@@ -71,3 +71,35 @@ func TestSubscribeOpenChannel(t *testing.T) {
 		t.Fatalf("expected broadcast on public.feed, got %+v", e)
 	}
 }
+
+// TestSubscribeCapAndInvalidName verifies a client can hold at most 256
+// subscriptions and cannot subscribe to names outside the safe charset.
+func TestSubscribeCapAndInvalidName(t *testing.T) {
+	handler, _ := newTestHub(t)
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	conn := dialWS(t, srv.URL)
+	defer conn.Close()
+	readEvent(t, conn, 2*time.Second) // ack
+
+	sendEvent(t, conn, &realtime.Event{Type: realtime.EventTypeSubscribe, Channel: "room:1"})
+	if e := readEvent(t, conn, 2*time.Second); e.Type != realtime.EventTypeError {
+		t.Fatalf("invalid channel name should be rejected, got %q", e.Type)
+	}
+	for i := 0; i < 256; i++ {
+		sendEvent(t, conn, &realtime.Event{Type: realtime.EventTypeSubscribe, Channel: fmt.Sprintf("c.%d", i)})
+		if e := readEvent(t, conn, 2*time.Second); e.Type != realtime.EventTypeAck {
+			t.Fatalf("subscribe %d should ack, got %q", i, e.Type)
+		}
+	}
+	sendEvent(t, conn, &realtime.Event{Type: realtime.EventTypeSubscribe, Channel: "c.256"})
+	if e := readEvent(t, conn, 2*time.Second); e.Type != realtime.EventTypeError {
+		t.Fatalf("subscribe past the cap should error, got %q", e.Type)
+	}
+	// Re-subscribing to a held channel is still fine at the cap.
+	sendEvent(t, conn, &realtime.Event{Type: realtime.EventTypeSubscribe, Channel: "c.0"})
+	if e := readEvent(t, conn, 2*time.Second); e.Type != realtime.EventTypeAck {
+		t.Fatalf("resubscribe at the cap should ack, got %q", e.Type)
+	}
+}

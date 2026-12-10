@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -30,7 +31,10 @@ func Timeout(d time.Duration) onihttp.MiddlewareFunc {
 			ctx, cancel := context.WithTimeout(c.Ctx(), d)
 			defer cancel()
 
-			tw := &timeoutWriter{header: make(http.Header), status: http.StatusOK}
+			// Start from headers outer middleware already set (Set-Cookie, Vary)
+			// so the handler's Add extends them instead of replacing them.
+			orig := c.Response.Header().Clone()
+			tw := &timeoutWriter{header: orig.Clone(), status: http.StatusOK}
 
 			// Give the handler goroutine its OWN Response wrapping the buffer.
 			// c.Response keeps pointing at the real writer and is only touched
@@ -63,9 +67,14 @@ func Timeout(d time.Duration) onihttp.MiddlewareFunc {
 				// Handler fully returned — safe to replay its buffered output.
 				// Copy headers unconditionally: a handler may set headers
 				// without ever writing a status or body.
+				// Only replay keys the handler changed, so a write made straight
+				// to the real writer meanwhile (e.g. an outer session's
+				// Regenerate cookie) is not reverted to the snapshot.
 				dst := c.Response.Header()
 				for k, vv := range tw.header {
-					dst[k] = vv
+					if !slices.Equal(vv, orig[k]) {
+						dst[k] = vv
+					}
 				}
 				if tw.wroteHeader {
 					c.Response.WriteHeader(tw.status)

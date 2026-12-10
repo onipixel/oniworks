@@ -3,7 +3,6 @@ package realtime
 import (
 	"encoding/gob"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/onipixel/oniworks/framework/memory"
@@ -75,8 +74,12 @@ func (pm *PresenceManager) Leave(channel string, connID string) {
 
 // Members returns all currently online members of a channel.
 func (pm *PresenceManager) Members(channel string) []PresenceInfo {
-	pattern := presencePrefix + sanitizeChannel(channel) + ":*"
-	keys := pm.mem.Keys(pattern)
+	if !validChannel(channel) { // a "*" or ":" would match other channels' keys
+		return nil
+	}
+	// shortcut: Keys scans the whole store (O(keys) per call, incl. RoomSize);
+	// fine at ~10k conns, add a per-channel member index when presence reads get hot.
+	keys := pm.mem.Keys(presencePrefix + channel + ":*")
 	members := make([]PresenceInfo, 0, len(keys))
 	for _, k := range keys {
 		if v, ok := pm.mem.Get(k); ok {
@@ -99,17 +102,22 @@ func (pm *PresenceManager) Refresh(channel, connID string) {
 	pm.mem.Expire(key, presenceTTL)
 }
 
-// LeaveAll removes all presence entries for a connection across all channels.
-func (pm *PresenceManager) LeaveAll(connID string) {
-	for _, k := range pm.mem.Keys(presencePrefix + "*:" + connID) {
-		pm.mem.Delete(k)
-	}
-}
-
+// presenceKey is unambiguous because validChannel forbids ":" and "*".
 func presenceKey(channel, connID string) string {
-	return presencePrefix + sanitizeChannel(channel) + ":" + connID
+	return presencePrefix + channel + ":" + connID
 }
 
-func sanitizeChannel(ch string) string {
-	return strings.NewReplacer(".", "_", "/", "_", " ", "_").Replace(ch)
+// validChannel reports whether a client-supplied channel name is acceptable:
+// 1-255 chars of letters, digits, '.', '_' and '-'.
+func validChannel(ch string) bool {
+	if ch == "" || len(ch) > 255 {
+		return false
+	}
+	for i := 0; i < len(ch); i++ {
+		b := ch[i]
+		if !('a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '.' || b == '_' || b == '-') {
+			return false
+		}
+	}
+	return true
 }

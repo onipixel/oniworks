@@ -11,8 +11,9 @@ import (
 const defaultBufferIdleTTL = 10 * time.Minute
 
 // EventBuffer stores recent events per channel for reconnect/resume.
-// When a client reconnects with a last_event_id, the hub replays all events
-// published after that ID — no messages lost during brief disconnects.
+// When a client reconnects it re-subscribes and sends oni:resume with its last
+// event ID; the hub replays each subscribed channel's events
+// newer than that ID — no messages lost during brief disconnects.
 //
 // Rings are created on demand per channel and evicted again once idle for
 // idleTTL (see janitor/evictIdle), so per-user or short-lived channels don't
@@ -165,13 +166,19 @@ func (rb *ringBuffer) push(e *Event) {
 	}
 }
 
+// since returns the in-window events whose ID sorts after lastEventID. The
+// client sends one ID for all channels, so a channel that never held it must
+// not replay its whole window. IDs are fixed-width "<unix ms><counter>" hex
+// (newEventID), so string order is time order.
+//
+// shortcut: events from other nodes compare by their node's wall clock, so
+// skew can skip a remote event on resume; use per-channel sequence numbers if
+// cross-node resume must be exact.
 func (rb *ringBuffer) since(lastEventID string, cutoff time.Time) []*Event {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 
-	// Collect the within-window events and remember where lastEventID sits.
-	var window []*Event
-	markerAt := -1
+	var out []*Event
 	for i := 0; i < rb.count; i++ {
 		idx := (rb.start + i) % rb.cap
 		e := rb.events[idx]
@@ -181,22 +188,9 @@ func (rb *ringBuffer) since(lastEventID string, cutoff time.Time) []*Event {
 		if e.Ts > 0 && time.Unix(e.Ts, 0).Before(cutoff) {
 			continue
 		}
-		window = append(window, e)
-		if lastEventID != "" && e.ID == lastEventID {
-			markerAt = len(window) - 1
+		if e.ID > lastEventID {
+			out = append(out, e)
 		}
 	}
-
-	switch {
-	case lastEventID == "":
-		return window
-	case markerAt >= 0:
-		// Found the client's last event → replay only what came after it.
-		return window[markerAt+1:]
-	default:
-		// The client's lastEventID has aged out of the buffer. Replay the whole
-		// in-window buffer rather than silently sending nothing — at-least-once
-		// delivery; the client dedupes by event ID.
-		return window
-	}
+	return out
 }

@@ -67,8 +67,17 @@ type fakeConn struct{ f *fakeDB }
 func (c *fakeConn) Prepare(string) (driver.Stmt, error) {
 	return nil, fmt.Errorf("fakeConn: Prepare not supported")
 }
-func (c *fakeConn) Close() error              { return nil }
-func (c *fakeConn) Begin() (driver.Tx, error) { return nil, fmt.Errorf("fakeConn: no transactions") }
+func (c *fakeConn) Close() error { return nil }
+func (c *fakeConn) Begin() (driver.Tx, error) {
+	c.f.record("BEGIN", nil)
+	return fakeTx{c.f}, nil
+}
+
+// fakeTx records COMMIT/ROLLBACK as statements so tests can see tx boundaries.
+type fakeTx struct{ f *fakeDB }
+
+func (t fakeTx) Commit() error   { t.f.record("COMMIT", nil); return nil }
+func (t fakeTx) Rollback() error { t.f.record("ROLLBACK", nil); return nil }
 
 func (c *fakeConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	c.f.record(query, args)

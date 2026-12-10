@@ -46,12 +46,11 @@ type gossipMsg struct {
 // gossipTransport manages TCP connections to peer nodes and broadcasts
 // delta messages (set/delete/publish) to all of them.
 type gossipTransport struct {
-	store    *Store
-	bindAddr string
-	peers    []string
-	secret   string
-	conns    map[string]*peerConn
-	mu       sync.RWMutex
+	store  *Store
+	peers  []string
+	secret string
+	conns  map[string]*peerConn
+	mu     sync.RWMutex
 	// listener is created synchronously in newGossipTransport (before any
 	// transport goroutine starts), so stop can read it without a data race.
 	listener net.Listener
@@ -175,14 +174,13 @@ func readMsgFrame(r io.Reader) ([]byte, error) {
 
 func newGossipTransport(store *Store, bindAddr string, peers []string, secret string) *gossipTransport {
 	g := &gossipTransport{
-		store:    store,
-		bindAddr: bindAddr,
-		peers:    peers,
-		secret:   secret,
-		conns:    make(map[string]*peerConn),
-		inbound:  make(map[net.Conn]struct{}),
-		done:     make(chan struct{}),
-		logger:   slog.Default(),
+		store:   store,
+		peers:   peers,
+		secret:  secret,
+		conns:   make(map[string]*peerConn),
+		inbound: make(map[net.Conn]struct{}),
+		done:    make(chan struct{}),
+		logger:  slog.Default(),
 	}
 	if secret == "" {
 		g.logger.Warn("gossip: running WITHOUT authentication — any host that can reach " +
@@ -495,11 +493,4 @@ func (g *gossipTransport) stop() {
 func init() {
 	gob.Register(gossipMsg{})
 	gob.Register(ClockValue{})
-}
-
-// stringer for debugging
-func (g *gossipTransport) String() string {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	return fmt.Sprintf("gossip{bind=%s peers=%d connected=%d}", g.bindAddr, len(g.peers), len(g.conns))
 }

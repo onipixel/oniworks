@@ -37,11 +37,17 @@ router.Get("/ws", func(c *onihttp.Context) error {
 
 ## Channels
 
-Register handlers for channel patterns. Patterns support `{param}` placeholders:
+Register handlers for channel patterns. Patterns support `{param}` placeholders.
+A handler runs for every event a client sends to a matching channel, **including
+`oni:subscribe`**: return an error there to deny the subscription, and don't
+broadcast for it.
 
 ```go
 // chat.room1, chat.anything
 hub.Channel("chat.{room}", func(c *realtime.Conn, e *realtime.Event) error {
+    if e.Type == realtime.EventTypeSubscribe {
+        return nil // allow; return an error to deny
+    }
     room := e.Params["room"]
     return hub.Broadcast("chat."+room, map[string]any{
         "from":    c.UserID,
@@ -49,6 +55,10 @@ hub.Channel("chat.{room}", func(c *realtime.Conn, e *realtime.Event) error {
     })
 })
 ```
+
+Client-supplied channel names must be 1–255 characters of letters, digits,
+`.`, `_` and `-`; a connection may hold at most 256 subscriptions. Both limits
+are answered with an `oni:error` frame.
 
 ## Broadcast
 
@@ -82,13 +92,21 @@ count   := hub.RoomSize("room.123")
 
 ## Reconnect & Resume
 
-Clients can pass `?last_event_id=<id>` when reconnecting. The hub replays missed events:
+After reconnecting, the client re-subscribes its channels and then sends the ID
+of the last event it received. For each subscribed channel the hub replays the
+buffered events with a newer ID:
 
 ```javascript
-const ws = new WebSocket(`wss://example.com/ws?last_event_id=${lastID}`);
+ws.send(JSON.stringify({ type: 'oni:subscribe', channel: 'chat.room1' }));
+ws.send(JSON.stringify({ type: 'oni:resume', channel: '*', id: lastID }));
 ```
 
-Events are buffered per-channel (default: 512 events, 2 minutes).
+Events are buffered per channel on each node (default: 512 events, 2 minutes),
+including events that arrived from other nodes. Replay is at-least-once, so
+dedupe by `id` (the `@oniworks/socket` client does all of this for you).
+
+A connection whose send buffer (256 events) fills up is closed rather than
+silently skipping events; the client reconnects and resumes.
 
 ## Connection Hooks
 

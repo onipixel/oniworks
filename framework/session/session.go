@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -228,6 +230,12 @@ func (s *Session) Regenerate(ctx context.Context) error {
 	s.ID = newID
 	s.dirty = true
 	if s.w != nil {
+		// Drop the cookie Start already queued so the client gets one
+		// unambiguous Set-Cookie with the new ID.
+		h := s.w.Header()
+		h["Set-Cookie"] = slices.DeleteFunc(h["Set-Cookie"], func(v string) bool {
+			return strings.HasPrefix(v, s.cfg.CookieName+"=")
+		})
 		setCookie(s.w, s.cfg, newID)
 	}
 	return nil

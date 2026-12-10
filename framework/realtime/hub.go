@@ -297,10 +297,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Resume support: client sends last event ID as query param
-	lastEventID := r.URL.Query().Get("last_event_id")
-
-	conn := newConn(ws, h, userID, lastEventID)
+	conn := newConn(ws, h, userID)
 	h.register(conn)
 
 	// Run connect hooks
@@ -316,11 +313,6 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ws.Close()
 			return
 		}
-	}
-
-	// Replay missed events if client provided a lastEventID
-	if lastEventID != "" {
-		h.replayMissed(conn, lastEventID)
 	}
 
 	// Send connection ack
@@ -347,7 +339,6 @@ func (h *Hub) Broadcast(channel string, payload any) error {
 	if err != nil {
 		return err
 	}
-	e.ID = newEventID()
 
 	// Buffer for reconnect resume
 	h.buffer.Push(channel, e)
@@ -404,7 +395,12 @@ func (h *Hub) Push(connID string, e *Event) bool {
 // pushToChannel delivers e to all local connections subscribed to channel.
 // It consults the broadcast index, so the cost scales with the channel's
 // subscriber count — not with the total number of connections on the node.
+// The event is encoded once and the same bytes are queued to every subscriber.
 func (h *Hub) pushToChannel(channel string, e *Event) {
+	b, err := e.Encode()
+	if err != nil {
+		return
+	}
 	h.chanMu.RLock()
 	set := h.chanSubs[channel]
 	conns := make([]*Conn, 0, len(set))
@@ -414,7 +410,7 @@ func (h *Hub) pushToChannel(channel string, e *Event) {
 	h.chanMu.RUnlock()
 
 	for _, c := range conns {
-		c.Send(e)
+		c.enqueue(b)
 	}
 }
 
@@ -498,7 +494,9 @@ func (h *Hub) handleRemoteBroadcast(topic string, payload any) {
 	}
 	e.Channel = channel
 
-	// Push to local connections only (avoid re-broadcasting to Memory)
+	// Buffer so clients on this node can resume it, then push to local
+	// connections only (avoid re-broadcasting to Memory).
+	h.buffer.Push(channel, &e)
 	h.pushToChannel(channel, &e)
 }
 
@@ -554,6 +552,10 @@ func (h *Hub) dispatch(c *Conn, msg []byte) {
 		// Only on success does the framework subscribe the connection. Channels
 		// with no handler are open and the connection subscribes directly.
 		if e.Channel != "" {
+			if msg := c.subscribeError(e.Channel); msg != "" {
+				c.sendError(msg)
+				return
+			}
 			if handler, params := h.router.Match(e.Channel); handler != nil {
 				e.Params = params
 				if err := handler(c, &e); err != nil {
@@ -585,13 +587,20 @@ func (h *Hub) dispatch(c *Conn, msg []byte) {
 			return
 		}
 		// Auto-subscribe if client sends to a channel with no explicit handler
+		if msg := c.subscribeError(e.Channel); msg != "" {
+			c.sendError(msg)
+			return
+		}
 		c.Subscribe(e.Channel)
 		// Check presence channels
 		h.updatePresence(c, e.Channel, true)
 	}
 }
 
-// replayMissed replays buffered events after lastEventID for a reconnecting client.
+// replayMissed replays buffered events after lastEventID for a reconnecting
+// client. It runs on the conn's read goroutine and blocks on a full send
+// buffer instead of tripping the slow-consumer close: a replay can exceed the
+// buffer, and the client is draining it.
 func (h *Hub) replayMissed(c *Conn, lastEventID string) {
 	// Replay from all channels this connection is subscribed to
 	c.subsMu.RLock()
@@ -602,9 +611,16 @@ func (h *Hub) replayMissed(c *Conn, lastEventID string) {
 	c.subsMu.RUnlock()
 
 	for _, ch := range channels {
-		missed := h.buffer.Since(ch, lastEventID)
-		for _, e := range missed {
-			c.Send(e)
+		for _, e := range h.buffer.Since(ch, lastEventID) {
+			b, err := e.Encode()
+			if err != nil {
+				continue
+			}
+			select {
+			case c.send <- b:
+			case <-c.ctx.Done():
+				return
+			}
 		}
 	}
 }
@@ -627,10 +643,12 @@ func (h *Hub) unregister(c *Conn) {
 	// subscribed to (and block re-insertion by a racing Subscribe).
 	h.detachConn(c)
 
-	// Remove from all presence channels
-	if h.presence != nil {
-		h.presence.LeaveAll(c.id)
+	// Leave the presence channels this conn joined (its own subs, not a store scan).
+	c.subsMu.RLock()
+	for ch := range c.subs {
+		h.updatePresence(c, ch, false)
 	}
+	c.subsMu.RUnlock()
 
 	for _, fn := range h.disconnectHandlers {
 		fn(c)

@@ -2,10 +2,13 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"text/template"
@@ -266,8 +269,6 @@ func init() { docsServeCmd.Flags().String("port", "4000", "port for docs server"
 
 // ─────────────────────────── secrets:* ────────────────────────────
 
-var secretsGroup = &cobra.Command{Use: "secrets", Short: "Manage encrypted secrets"}
-
 var secretsSetCmd = &cobra.Command{
 	Use:   "secrets:set <KEY> <VALUE>",
 	Short: "Encrypt and store a secret",
@@ -282,11 +283,7 @@ var secretsGetCmd = &cobra.Command{
 	RunE:  func(cmd *cobra.Command, args []string) error { return runAppCommand("secrets:get " + args[0]) },
 }
 
-func init() { secretsGroup.AddCommand(secretsSetCmd, secretsGetCmd) }
-
 // ─────────────────────────── make:* ───────────────────────────────
-
-var makeGroup = &cobra.Command{Use: "make", Short: "Generate application boilerplate"}
 
 var makeControllerCmd = &cobra.Command{
 	Use:   "make:controller <Name>",
@@ -382,15 +379,6 @@ var makeResourceCmd = &cobra.Command{
 		}
 		return makeStub("migration", "create_"+toSnakeCase(name)+"s_table")
 	},
-}
-
-func init() {
-	makeGroup.AddCommand(
-		makeControllerCmd, makeModelCmd, makeMigrationCmd,
-		makeMiddlewareCmd, makeJobCmd, makeMailCmd,
-		makeSeederCmd, makePolicyCmd, makeTestCmd,
-		makeChannelCmd, makeResourceCmd,
-	)
 }
 
 // ─────────────────────────── db:create / db:drop ──────────────────
@@ -518,6 +506,8 @@ func runAppCommand(cmd string) error {
 	return fmt.Errorf("main.go not found — are you inside an OniWorks project?")
 }
 
+var stubNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+
 func makeStub(kind, name string) error {
 	return makeStubAt(kind, name, time.Now())
 }
@@ -527,6 +517,10 @@ func makeStub(kind, name string) error {
 // always agree (they would otherwise drift if the wall clock ticked between the
 // two separate time.Now() calls).
 func makeStubAt(kind, name string, now time.Time) error {
+	// The name becomes a file path and a Go identifier: no separators or dots.
+	if !stubNameRe.MatchString(name) {
+		return fmt.Errorf("invalid name %q: use letters, digits and underscores, starting with a letter", name)
+	}
 	content, err := stubs.Read(kind)
 	if err != nil {
 		return err
@@ -552,7 +546,10 @@ func makeStubAt(kind, name string, now time.Time) error {
 		return err
 	}
 	outPath := filepath.Join(dir, filename)
-	f, err := os.Create(outPath)
+	f, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%s already exists", outPath)
+	}
 	if err != nil {
 		return err
 	}
@@ -564,16 +561,14 @@ func makeStubAt(kind, name string, now time.Time) error {
 	return nil
 }
 
-func stubOutputPath(kind, name string) (dir, filename string) {
-	return stubOutputPathAt(kind, name, time.Now())
-}
-
 func stubOutputPathAt(kind, name string, now time.Time) (dir, filename string) {
 	snake := toSnakeCase(name)
 	ts := now.Format("20060102150405")
+	// "UserSeeder" + "_seeder" must not become user_seeder_seeder.go.
+	file := func(suffix string) string { return strings.TrimSuffix(snake, suffix) + suffix + ".go" }
 	switch kind {
 	case "controller":
-		return filepath.Join("app", "http", "controllers"), snake + "_controller.go"
+		return filepath.Join("app", "http", "controllers"), file("_controller")
 	case "model":
 		return filepath.Join("app", "models"), snake + ".go"
 	case "migration":
@@ -581,17 +576,17 @@ func stubOutputPathAt(kind, name string, now time.Time) (dir, filename string) {
 	case "middleware":
 		return filepath.Join("app", "http", "middleware"), snake + ".go"
 	case "job":
-		return filepath.Join("app", "jobs"), snake + "_job.go"
+		return filepath.Join("app", "jobs"), file("_job")
 	case "mail":
-		return filepath.Join("app", "mail"), snake + "_mail.go"
+		return filepath.Join("app", "mail"), file("_mail")
 	case "seeder":
-		return filepath.Join("database", "seeders"), snake + "_seeder.go"
+		return filepath.Join("database", "seeders"), file("_seeder")
 	case "policy":
-		return filepath.Join("app", "policies"), snake + "_policy.go"
+		return filepath.Join("app", "policies"), file("_policy")
 	case "test":
-		return "tests", snake + "_test.go"
+		return "tests", file("_test")
 	case "channel":
-		return filepath.Join("app", "channels"), snake + "_channel.go"
+		return filepath.Join("app", "channels"), file("_channel")
 	default:
 		return ".", snake + ".go"
 	}
@@ -638,7 +633,7 @@ func scaffoldNew(name string, frontend, force bool) error {
 
 	fmt.Printf("\nOniWorks app %q created!\n\n", name)
 	fmt.Printf("  cd %s\n", name)
-	fmt.Println("  go mod init your.module/" + name)
+	fmt.Println("  go mod init " + name)
 	fmt.Println("  go get github.com/onipixel/oniworks")
 	fmt.Println("  oni serve")
 	return nil
@@ -766,7 +761,10 @@ func main() {
 		return
 	}
 
-	buildApp().Serve()
+	if err := buildApp().Serve(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
 }
 
 // buildApp constructs and configures the application (middleware + routes)

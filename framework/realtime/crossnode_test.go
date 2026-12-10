@@ -15,7 +15,7 @@ func TestConnIDsDistinctAcrossHubs(t *testing.T) {
 	h1, h2 := New(Options{}), New(Options{})
 	defer h1.Shutdown()
 	defer h2.Shutdown()
-	a, b := newConn(nil, h1, 0, ""), newConn(nil, h2, 0, "")
+	a, b := newConn(nil, h1, 0), newConn(nil, h2, 0)
 	if a.ID() == b.ID() {
 		t.Fatalf("conn IDs collide across hubs: %q", a.ID())
 	}
@@ -46,7 +46,7 @@ func TestRemoteBroadcastSurvivesJSONTransport(t *testing.T) {
 
 	receiver := New(Options{})
 	defer receiver.Shutdown()
-	c := newConn(nil, receiver, 0, "")
+	c := newConn(nil, receiver, 0)
 	receiver.register(c)
 	c.Subscribe("room.1")
 
@@ -72,5 +72,9 @@ func TestRemoteBroadcastSurvivesJSONTransport(t *testing.T) {
 		}
 	default:
 		t.Fatal("remote broadcast was dropped after JSON round trip")
+	}
+	// Remote events must be resumable on this node too.
+	if got := receiver.buffer.Since("room.1", ""); len(got) != 1 {
+		t.Fatalf("remote broadcast not buffered for resume: %d events", len(got))
 	}
 }

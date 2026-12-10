@@ -1,6 +1,8 @@
 package memory
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -155,5 +157,67 @@ func TestTombstoneGC(t *testing.T) {
 
 	if hasTombstone(s, "k") {
 		t.Fatal("tombstone should be GC'd after its TTL")
+	}
+}
+
+// TestExpireStoresNewClockedEntry: Expire must not mutate the entry in place
+// (Get reads it unlocked) and must tick the clock so peers accept the new TTL.
+func TestExpireStoresNewClockedEntry(t *testing.T) {
+	s := newTombstoneTestStore(t)
+	s.Set("k", "v", time.Minute)
+	s.mu.RLock()
+	before := s.data["k"]
+	s.mu.RUnlock()
+
+	if !s.Expire("k", time.Hour) {
+		t.Fatal("Expire on a live key returned false")
+	}
+	s.mu.RLock()
+	after := s.data["k"]
+	s.mu.RUnlock()
+	if after == before {
+		t.Fatal("Expire mutated the entry in place")
+	}
+	if !after.Clock.After(before.Clock) {
+		t.Fatal("Expire did not tick the clock")
+	}
+	if time.Until(after.ExpiresAt) < 59*time.Minute || time.Until(before.ExpiresAt) > time.Minute {
+		t.Fatalf("TTLs wrong: before=%v after=%v", before.ExpiresAt, after.ExpiresAt)
+	}
+	if s.Expire("missing", time.Hour) {
+		t.Fatal("Expire on a missing key returned true")
+	}
+}
+
+// TestConcurrentWritesStoreNewestClock: local Set/Delete on one key must leave
+// the highest-clocked write in place, or peers (which keep the highest) diverge.
+func TestConcurrentWritesStoreNewestClock(t *testing.T) {
+	s := newTombstoneTestStore(t)
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 2000; i++ {
+				if i%7 == 0 {
+					s.Delete("k")
+				} else {
+					s.Set("k", i, 0)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	s.mu.RLock()
+	e, ok := s.data["k"]
+	tomb := s.tombs["k"]
+	s.mu.RUnlock()
+	got := tomb.clock.TS
+	if ok {
+		got = e.Clock.TS
+	}
+	if last := atomic.LoadUint64(&s.clock.localTS); got != last {
+		t.Fatalf("stored clock TS %d, newest local write was %d", got, last)
 	}
 }

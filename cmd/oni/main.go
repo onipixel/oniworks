@@ -49,12 +49,11 @@ func init() {
 	// Ops
 	rootCmd.AddCommand(healthCmd, docsServeCmd)
 
-	// Secrets (group + colon-style aliases)
-	rootCmd.AddCommand(secretsGroup, secretsSetCmd, secretsGetCmd)
+	// Secrets
+	rootCmd.AddCommand(secretsSetCmd, secretsGetCmd)
 
-	// make:* generators — registered both under the group AND directly
+	// make:* generators
 	rootCmd.AddCommand(
-		makeGroup,
 		makeControllerCmd,
 		makeModelCmd,
 		makeMigrationCmd,

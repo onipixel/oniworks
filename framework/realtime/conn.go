@@ -19,6 +19,7 @@ const (
 	pingPeriod     = (pongWait * 9) / 10
 	maxMessageSize = 512 * 1024 // 512 KB
 	sendBufSize    = 256        // buffered send channel capacity
+	maxSubsPerConn = 256        // channel subscriptions a client may hold
 )
 
 // connCounter numbers connections within this process; IDs are prefixed with
@@ -27,7 +28,8 @@ var connCounter uint64
 
 // Conn represents a single WebSocket connection to a client.
 // It runs two goroutines: a read loop and a write loop.
-// The send channel provides backpressure — slow clients are dropped after write timeout.
+// The send channel provides backpressure — a client whose send buffer fills is
+// disconnected (it reconnects and resumes) instead of silently missing events.
 type Conn struct {
 	id     string
 	ws     *websocket.Conn
@@ -39,9 +41,8 @@ type Conn struct {
 	// Authenticated user (0 = anonymous)
 	UserID int64
 
-	// lastEventID is the ID of the last event the client acknowledged.
-	// Populated from the Sec-WebSocket-Protocol or query param on connect.
-	lastEventID string
+	// overflowed is set the first time the send buffer fills (see enqueue).
+	overflowed atomic.Bool
 
 	// subscriptions is the set of channel patterns this connection is subscribed to.
 	// subsMu also guards detached. Lock ordering: subsMu is always acquired
@@ -58,20 +59,19 @@ type Conn struct {
 	meta   map[string]any
 }
 
-func newConn(ws *websocket.Conn, hub *Hub, userID int64, lastEventID string) *Conn {
+func newConn(ws *websocket.Conn, hub *Hub, userID int64) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
 	n := atomic.AddUint64(&connCounter, 1)
 	return &Conn{
-		id:          hub.id + "-" + strconv.FormatUint(n, 16),
-		ws:          ws,
-		hub:         hub,
-		send:        make(chan []byte, sendBufSize),
-		ctx:         ctx,
-		cancel:      cancel,
-		UserID:      userID,
-		lastEventID: lastEventID,
-		subs:        make(map[string]bool),
-		meta:        make(map[string]any),
+		id:     hub.id + "-" + strconv.FormatUint(n, 16),
+		ws:     ws,
+		hub:    hub,
+		send:   make(chan []byte, sendBufSize),
+		ctx:    ctx,
+		cancel: cancel,
+		UserID: userID,
+		subs:   make(map[string]bool),
+		meta:   make(map[string]any),
 	}
 }
 
@@ -106,6 +106,19 @@ func (c *Conn) Subscribe(channel string) {
 	c.subsMu.Unlock()
 }
 
+// subscribeError returns why the client may not subscribe to channel, or "".
+func (c *Conn) subscribeError(channel string) string {
+	if !validChannel(channel) {
+		return "invalid channel name"
+	}
+	c.subsMu.RLock()
+	defer c.subsMu.RUnlock()
+	if !c.subs[channel] && len(c.subs) >= maxSubsPerConn {
+		return "too many subscriptions"
+	}
+	return ""
+}
+
 // Unsubscribe removes a channel subscription (and the broadcast-index entry).
 func (c *Conn) Unsubscribe(channel string) {
 	c.subsMu.Lock()
@@ -126,17 +139,28 @@ func (c *Conn) IsSubscribed(channel string) bool {
 	return ok
 }
 
-// Send queues an event for delivery. Non-blocking — drops if buffer is full.
+// Send queues an event for delivery. Non-blocking — if the send buffer is
+// full the connection is closed (see enqueue).
 func (c *Conn) Send(e *Event) bool {
 	b, err := e.Encode()
 	if err != nil {
 		return false
 	}
+	return c.enqueue(b)
+}
+
+// enqueue queues an encoded frame. On a full buffer it closes the connection
+// rather than drop the frame: a silent drop leaves a gap the client can't see,
+// while a reconnect resumes from its last received event ID.
+func (c *Conn) enqueue(b []byte) bool {
 	select {
 	case c.send <- b:
 		return true
 	default:
-		slog.Warn("realtime: send buffer full, dropping event", "conn", c.id, "type", e.Type)
+		if c.overflowed.CompareAndSwap(false, true) {
+			slog.Warn("realtime: send buffer full, closing slow connection", "conn", c.id)
+			c.cancel()
+		}
 		return false
 	}
 }
@@ -177,6 +201,7 @@ func (c *Conn) writeLoop() {
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
 		ticker.Stop()
+		c.cancel() // unblock a replay waiting on c.send
 		c.ws.Close()
 	}()
 
@@ -214,9 +239,5 @@ func (c *Conn) sendError(msg string) {
 		Ts:      time.Now().Unix(),
 	}
 	b, _ := e.Encode()
-	select {
-	case c.send <- b:
-	default:
-	}
+	c.enqueue(b)
 }
-

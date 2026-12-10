@@ -4,11 +4,14 @@ package auth
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/onipixel/oniworks/framework/database"
 	"github.com/onipixel/oniworks/framework/session"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -52,11 +55,15 @@ func NewGuard(provider UserProvider, sessions *session.Manager, jwtSecret string
 // account enumeration via response timing.
 func (g *Guard) Attempt(ctx context.Context, email, password string, sess *session.Session) (User, error) {
 	user, err := g.provider.FindByEmail(ctx, email)
-	if err != nil {
-		return nil, fmt.Errorf("auth: %w", err)
-	}
-	if user == nil {
+	if err != nil || user == nil {
+		// Providers report an unknown email as nil or as an error (e.g.
+		// database.ErrNotFound); both must cost a bcrypt compare.
 		_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(password))
+		// Not-found must look exactly like a wrong password, or the error
+		// (and the status code apps map it to) reveals which emails exist.
+		if err != nil && !errors.Is(err, database.ErrNotFound) && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("auth: %w", err)
+		}
 		return nil, ErrInvalidCredentials
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.GetPassword()), []byte(password)); err != nil {
@@ -67,7 +74,9 @@ func (g *Guard) Attempt(ctx context.Context, email, password string, sess *sessi
 		if err := sess.Regenerate(ctx); err != nil {
 			return nil, fmt.Errorf("auth: %w", err)
 		}
-		sess.Set("_auth_user_id", user.GetID())
+		// Stored as a string: JSON-backed stores (Redis) would round-trip an
+		// int64 through float64 and lose precision above 2^53.
+		sess.Set("_auth_user_id", strconv.FormatInt(user.GetID(), 10))
 	}
 	return user, nil
 }
@@ -81,7 +90,13 @@ func (g *Guard) UserFromSession(ctx context.Context, sess *session.Session) (Use
 	}
 	var id int64
 	switch v := idVal.(type) {
-	case int64:
+	case string:
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return nil, nil
+		}
+		id = n
+	case int64: // sessions written before IDs were stored as strings
 		id = v
 	case int:
 		id = int64(v)

@@ -130,7 +130,16 @@ func (r *Registry) Middleware(next http.Handler) http.Handler {
 
 		dur := time.Since(start).Seconds()
 		status := strconv.Itoa(rw.status)
-		path := normalizePath(req.URL.Path)
+		// Label by matched route pattern (set by the router / ServeMux); never
+		// by raw path for misses, or 404 scans create a series per URL.
+		path := req.Pattern
+		switch {
+		case path != "":
+		case rw.status == http.StatusNotFound || rw.status == http.StatusMethodNotAllowed:
+			path = "unmatched"
+		default:
+			path = normalizePath(req.URL.Path)
+		}
 
 		r.RequestDuration.WithLabelValues(req.Method, path, status).Observe(dur)
 		r.RequestsTotal.WithLabelValues(req.Method, path, status).Inc()
@@ -139,8 +148,8 @@ func (r *Registry) Middleware(next http.Handler) http.Handler {
 
 // normalizePath collapses high-cardinality path segments (numeric IDs, UUIDs,
 // long hex/tokens) into ":id" so an attacker cannot explode Prometheus label
-// cardinality — and memory — by hitting many unique paths. This is a heuristic
-// stand-in for the matched route pattern.
+// cardinality — and memory — by hitting many unique paths. This is the
+// fallback when no route pattern was recorded on the request.
 func normalizePath(p string) string {
 	if len(p) > 512 {
 		p = p[:512]

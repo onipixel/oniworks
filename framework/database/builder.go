@@ -169,7 +169,7 @@ func (b *Builder) WhereIn(col string, values ...any) *Builder {
 	for i := range values {
 		placeholders[i] = "?"
 	}
-	return b.Where(fmt.Sprintf("%s IN (%s)", b.db.grammar.QuoteIdent(col), strings.Join(placeholders, ",")), values...)
+	return b.Where(fmt.Sprintf("%s IN (%s)", b.whereCol("WhereIn", col), strings.Join(placeholders, ",")), values...)
 }
 
 // WhereNotIn adds a WHERE column NOT IN (...) clause.
@@ -181,17 +181,27 @@ func (b *Builder) WhereNotIn(col string, values ...any) *Builder {
 	for i := range values {
 		placeholders[i] = "?"
 	}
-	return b.Where(fmt.Sprintf("%s NOT IN (%s)", b.db.grammar.QuoteIdent(col), strings.Join(placeholders, ",")), values...)
+	return b.Where(fmt.Sprintf("%s NOT IN (%s)", b.whereCol("WhereNotIn", col), strings.Join(placeholders, ",")), values...)
 }
 
 // WhereNull adds WHERE column IS NULL.
 func (b *Builder) WhereNull(col string) *Builder {
-	return b.Where(b.db.grammar.QuoteIdent(col) + " IS NULL")
+	return b.Where(b.whereCol("WhereNull", col) + " IS NULL")
 }
 
 // WhereNotNull adds WHERE column IS NOT NULL.
 func (b *Builder) WhereNotNull(col string) *Builder {
-	return b.Where(b.db.grammar.QuoteIdent(col) + " IS NOT NULL")
+	return b.Where(b.whereCol("WhereNotNull", col) + " IS NOT NULL")
+}
+
+// whereCol validates and quotes a "[table.]column" for the Where* helpers,
+// recording a builder error when it is unsafe.
+func (b *Builder) whereCol(op, col string) string {
+	q, ok := b.quoteStrictColumn(col)
+	if !ok {
+		b.setErr("database: %s: invalid or unsafe column %q", op, col)
+	}
+	return q
 }
 
 // WhereRaw adds a raw WHERE clause without any quoting or escaping.
@@ -332,7 +342,9 @@ func (b *Builder) First(dest any) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	callHook(dest, hookAfterFind, b.db)
+	if err := callHook(dest, hookAfterFind, b.db); err != nil {
+		return err
+	}
 	if len(b.withs) > 0 {
 		return b.db.LoadContext(b.ctx, dest, b.withs...)
 	}
@@ -361,7 +373,9 @@ func (b *Builder) All(dest any) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	callSliceHook(dest, hookAfterFind, b.db)
+	if err := callSliceHook(dest, hookAfterFind, b.db); err != nil {
+		return err
+	}
 	if len(b.withs) > 0 {
 		return b.db.LoadContext(b.ctx, dest, b.withs...)
 	}

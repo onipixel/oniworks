@@ -21,11 +21,6 @@ socket.channel("chat.general")
 // Send
 socket.channel("chat.general").send("chat.message", { text: "hey!" });
 
-// Presence
-socket.channel("room.42")
-  .joining((e) => console.log("joined:", e.payload))
-  .leaving((e) => console.log("left:", e.payload));
-
 // Leave
 socket.channel("chat.general").leave();
 ```
@@ -35,9 +30,8 @@ socket.channel("chat.general").leave();
 - **Channels** — `socket.channel(name).on(type, cb)` / `.send(type, payload)` / `.leave()`
 - **Typed events** — `on<MyPayload>("type", e => e.payload /* MyPayload */)`
 - **Auto-reconnect** — exponential backoff (configurable)
-- **Resume** — tracks `last_event_id` and replays missed events on reconnect (no message loss on brief disconnects)
-- **Heartbeat** — periodic ping/pong keepalive
-- **Presence** — `joining()` / `leaving()` helpers
+- **Resume** — after reconnecting, re-subscribes and sends `oni:resume` with the last event id; replays are deduped by id (no message loss on brief disconnects)
+- **Heartbeat** — periodic ping; reconnects if nothing arrives for 2 intervals
 - **Node/test friendly** — inject a `WebSocket` implementation via `options.WebSocket`
 
 ## Options
@@ -48,7 +42,7 @@ socket.channel("chat.general").leave();
 | `reconnect` | `true` | Reconnect on unexpected close |
 | `reconnectBaseMs` | `500` | Initial backoff delay |
 | `reconnectMaxMs` | `10000` | Max backoff delay |
-| `heartbeatMs` | `25000` | Ping interval (`0` to disable) |
+| `heartbeatMs` | `25000` | Ping interval; reconnect after 2 silent intervals (`0` to disable) |
 | `WebSocket` | global | WebSocket implementation (for Node/testing) |
 | `onOpen` / `onClose` / `onError` / `onStateChange` | – | Lifecycle callbacks |
 

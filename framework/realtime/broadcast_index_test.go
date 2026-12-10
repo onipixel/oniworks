@@ -29,7 +29,7 @@ func TestBroadcastIndexSubscribeUnsubscribe(t *testing.T) {
 	h := New(Options{})
 	defer h.Shutdown()
 
-	c := newConn(nil, h, 0, "")
+	c := newConn(nil, h, 0)
 	h.register(c)
 
 	c.Subscribe("chat.a")
@@ -61,7 +61,7 @@ func TestBroadcastIndexConnCloseRemoves(t *testing.T) {
 	h := New(Options{})
 	defer h.Shutdown()
 
-	c := newConn(nil, h, 0, "")
+	c := newConn(nil, h, 0)
 	h.register(c)
 	c.Subscribe("chat.a")
 	c.Subscribe("chat.b")
@@ -87,8 +87,8 @@ func TestPushToChannelOnlySubscribers(t *testing.T) {
 	h := New(Options{})
 	defer h.Shutdown()
 
-	sub := newConn(nil, h, 0, "")
-	other := newConn(nil, h, 0, "")
+	sub := newConn(nil, h, 0)
+	other := newConn(nil, h, 0)
 	h.register(sub)
 	h.register(other)
 	sub.Subscribe("room.1")
@@ -114,6 +114,28 @@ func TestPushToChannelOnlySubscribers(t *testing.T) {
 	}
 }
 
+// TestSlowConsumerIsClosed verifies a full send buffer closes the connection
+// (so the client reconnects and resumes) instead of silently dropping events.
+func TestSlowConsumerIsClosed(t *testing.T) {
+	h := New(Options{})
+	defer h.Shutdown()
+	c := newConn(nil, h, 0)
+	h.register(c)
+	c.Subscribe("room.1")
+
+	e := &Event{ID: "e1", Type: "msg", Channel: "room.1", Ts: time.Now().Unix()}
+	for i := 0; i < sendBufSize; i++ {
+		h.pushToChannel("room.1", e)
+	}
+	if c.ctx.Err() != nil {
+		t.Fatal("conn closed before its buffer overflowed")
+	}
+	h.pushToChannel("room.1", e)
+	if c.ctx.Err() == nil {
+		t.Fatal("slow consumer was not closed on overflow")
+	}
+}
+
 // ─────────────────────────── Benchmark ────────────────────────────
 
 // benchmarkBroadcast measures pushToChannel with a fixed subscriber count and
@@ -136,7 +158,7 @@ func benchmarkBroadcast(b *testing.B, nonSubscribers int) {
 
 	const subscribers = 8
 	for i := 0; i < subscribers; i++ {
-		c := newConn(nil, h, 0, "")
+		c := newConn(nil, h, 0)
 		h.register(c)
 		c.Subscribe("bench.hot")
 		go func(ch chan []byte) { // drain so send buffers never fill
@@ -150,7 +172,7 @@ func benchmarkBroadcast(b *testing.B, nonSubscribers int) {
 		}(c.send)
 	}
 	for i := 0; i < nonSubscribers; i++ {
-		c := newConn(nil, h, 0, "")
+		c := newConn(nil, h, 0)
 		h.register(c)
 		c.Subscribe(fmt.Sprintf("bench.cold.%d", i))
 	}

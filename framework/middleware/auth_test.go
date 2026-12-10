@@ -210,6 +210,17 @@ func TestAuthNegotiatesOnAcceptHeader(t *testing.T) {
 		t.Fatalf("JSON client got status %d, want 401", rr.Code)
 	}
 
+	// fetch() default Accept: */* → 401, not a redirect to an HTML login page
+	req = httptest.NewRequest("GET", "/api/me", nil)
+	req.Header.Set("Accept", "*/*")
+	rr = httptest.NewRecorder()
+	if err := h(onihttp.NewContext(rr, req, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("fetch client got status %d, want 401", rr.Code)
+	}
+
 	// Browser client: no JSON Accept → 302 redirect to /login
 	req = httptest.NewRequest("GET", "/dashboard", nil)
 	req.Header.Set("Accept", "text/html")

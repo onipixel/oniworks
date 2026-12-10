@@ -116,8 +116,3 @@ func (cv ClockValue) After(other ClockValue) bool {
 		return cv.NodeID > other.NodeID
 	}
 }
-
-// Equal reports whether two clock values are concurrent (neither is after the other).
-func (cv ClockValue) Equal(other ClockValue) bool {
-	return !cv.After(other) && !other.After(cv)
-}

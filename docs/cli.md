@@ -31,6 +31,8 @@ oni make:channel Chat             # app/channels/chat_channel.go
 oni make:test PostTest            # tests/post_test.go
 ```
 
+Names must be letters, digits and underscores, starting with a letter. A generator never overwrites an existing file; it fails with "already exists".
+
 ## Database
 
 ```bash

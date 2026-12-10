@@ -13,10 +13,10 @@ import (
 func TestCreatePost(t *testing.T) {
     app := onitest.NewApp(t, myRouter)
 
-    resp := app.POST("/api/v1/posts", map[string]any{
+    resp := app.WithBearerToken("test-token").POST("/api/v1/posts", map[string]any{
         "title":   "Hello OniWorks",
         "content": "This is a test post.",
-    }).WithBearerToken("test-token").Send()
+    }).Send()
 
     resp.AssertCreated().
         AssertJSON("message", "created").
@@ -42,12 +42,15 @@ func TestUnauthorized(t *testing.T) {
 
 ## Fake Mail
 
+`FakeMail` is a `mail.Transport`. Swap it into your mailer and every message
+is recorded instead of sent:
+
 ```go
 func TestWelcomeEmail(t *testing.T) {
     fake := &onitest.FakeMail{}
+    mailer := mail.New(mail.Config{FromAddr: "app@example.com"}).WithTransport(fake)
 
-    // Inject fake into your service
-    svc := NewUserService(fake)
+    svc := NewUserService(mailer)
     svc.Register("alice@example.com", "password123")
 
     fake.AssertSent(t, "alice@example.com")
@@ -61,10 +64,12 @@ func TestWelcomeEmail(t *testing.T) {
 
 ## Fake Queue
 
+`FakeQueue` is a `queue.Driver` that records dispatched jobs and never runs them:
+
 ```go
 func TestJobDispatched(t *testing.T) {
     fq := &onitest.FakeQueue{}
-    svc := NewOrderService(fq)
+    svc := NewOrderService(queue.NewManager(fq, queue.Options{}))
     svc.PlaceOrder(order)
 
     fq.AssertDispatched(t, "ProcessOrderJob")
@@ -74,6 +79,8 @@ func TestJobDispatched(t *testing.T) {
 
 ## Fake Storage
 
+`FakeStorage` is an in-memory `storage.Disk`:
+
 ```go
 func TestAvatarUpload(t *testing.T) {
     fs := onitest.NewFakeStorage()
@@ -81,6 +88,9 @@ func TestAvatarUpload(t *testing.T) {
     svc.UploadAvatar(1, bytes.NewReader(imageData))
 
     fs.AssertStored(t, "avatars/1.jpg")
+    if data, _ := fs.Contents("avatars/1.jpg"); len(data) == 0 {
+        t.Error("empty avatar")
+    }
 }
 ```
 

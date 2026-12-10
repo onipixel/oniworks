@@ -3,8 +3,13 @@ package app
 import (
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	onihttp "github.com/onipixel/oniworks/framework/http"
 )
@@ -149,5 +154,60 @@ func TestWireDefaultsRecoversPanicsAndHidesInternals(t *testing.T) {
 	a.Router.ServeHTTP(rr, httptest.NewRequest("GET", "/fail", nil))
 	if body := rr.Body.String(); strings.Contains(body, "secret internal failure") {
 		t.Fatalf("production error handler leaked internals: %s", body)
+	}
+}
+
+// TestSingletonFactoryRunsOnceConcurrently: concurrent first Makes of a
+// singleton must run its factory exactly once (it used to leak one per caller).
+func TestSingletonFactoryRunsOnceConcurrently(t *testing.T) {
+	c := NewContainer()
+	var calls atomic.Int32
+	c.Singleton("dep", func(*Container) (any, error) { return "dep", nil })
+	c.Singleton("db", func(c *Container) (any, error) {
+		calls.Add(1)
+		time.Sleep(5 * time.Millisecond) // widen the race window
+		if _, err := c.Make("dep"); err != nil {
+			return nil, err
+		}
+		return new(int), nil
+	})
+
+	var wg sync.WaitGroup
+	got := make([]any, 8)
+	for i := range got {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i], _ = c.Make("db")
+		}()
+	}
+	wg.Wait()
+
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("factory ran %d times, want 1", n)
+	}
+	for _, v := range got {
+		if v != got[0] {
+			t.Fatal("concurrent Makes returned different instances")
+		}
+	}
+}
+
+// TestLoadDotEnvVariants: .env.local / .env.production are env files, not YAML/TOML.
+func TestLoadDotEnvVariants(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{".env.local", ".env.production"} {
+		key := "ONI_TEST_" + strings.ToUpper(strings.TrimPrefix(filepath.Ext(name), "."))
+		t.Cleanup(func() { os.Unsetenv(key) })
+		f := filepath.Join(dir, name)
+		if err := os.WriteFile(f, []byte(key+"=yes\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := New().Load(f).Err(); err != nil {
+			t.Fatalf("Load(%s): %v", name, err)
+		}
+		if os.Getenv(key) != "yes" {
+			t.Errorf("Load(%s) did not set %s", name, key)
+		}
 	}
 }

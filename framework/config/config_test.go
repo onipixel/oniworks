@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/onipixel/oniworks/framework/config"
 )
@@ -122,5 +123,43 @@ func TestConfigAll(t *testing.T) {
 	all := c.All()
 	if len(all) == 0 {
 		t.Error("All() should return non-empty map")
+	}
+}
+
+func TestDurationTOMLInteger(t *testing.T) {
+	f, err := os.CreateTemp("", "cfg*.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	_, _ = f.WriteString("[http]\ntimeout = 30\n")
+	_ = f.Close()
+
+	c := config.New()
+	if err := config.Load(c, f.Name()); err != nil {
+		t.Fatalf("Load TOML: %v", err)
+	}
+	if got := c.Duration("http.timeout", time.Second); got != 30*time.Second {
+		t.Errorf("TOML int duration: got %v, want 30s", got)
+	}
+}
+
+func TestNestedMapsNotMutatedAfterRead(t *testing.T) {
+	c := config.New()
+	c.Set("db.host", "a")
+	all := c.All()
+	db := c.Get("db").(map[string]any)
+
+	c.Set("db.host", "b")
+	c.Merge(map[string]any{"db": map[string]any{"port": 5432}})
+
+	if got := all["db"].(map[string]any)["host"]; got != "a" {
+		t.Errorf("All() snapshot mutated: host=%v", got)
+	}
+	if _, ok := db["port"]; ok || db["host"] != "a" {
+		t.Errorf("Get() map mutated: %v", db)
+	}
+	if c.String("db.host", "") != "b" || c.Int("db.port", 0) != 5432 {
+		t.Errorf("writes lost: %v", c.All())
 	}
 }

@@ -105,6 +105,9 @@ func New(opts Options) *Store {
 	nodeID := opts.NodeID
 	if nodeID == "" {
 		nodeID = generateNodeID()
+		if opts.BindAddr != "" || opts.RedisURL != "" {
+			slog.Warn("memory: NodeID not set; each restart adds a permanent vector-clock entry to every value and sync message — set a stable NodeID per node", "node_id", nodeID)
+		}
 	}
 	if opts.SnapshotPath == "" {
 		opts.SnapshotPath = "storage/memory.snap"
@@ -158,8 +161,7 @@ func New(opts Options) *Store {
 // rejection is logged; callers that need a guaranteed write should provision a
 // larger cap. A zero MaxKeys means unlimited.
 func (s *Store) Set(key string, value any, ttl time.Duration) {
-	cv := s.clock.Tick()
-	e := &entry{Value: value, Clock: cv}
+	e := &entry{Value: value}
 	if ttl > 0 {
 		e.ExpiresAt = time.Now().Add(ttl)
 	}
@@ -171,6 +173,9 @@ func (s *Store) Set(key string, value any, ttl time.Duration) {
 			return
 		}
 	}
+	// Tick under s.mu: ticking before the lock let a racing older write land
+	// last here while peers kept the newer one.
+	e.Clock = s.clock.Tick()
 	s.data[key] = e
 	// A fresh local write supersedes any prior delete of this key: its clock
 	// ticks past everything this node has merged, so clear the tombstone.
@@ -241,27 +246,33 @@ func (s *Store) Has(key string) bool {
 // as a tombstone so a reordered (causally older) remote set cannot resurrect
 // the key here or on peers.
 func (s *Store) Delete(key string) {
-	cv := s.clock.Tick()
 	s.mu.Lock()
+	cv := s.clock.Tick() // under s.mu, same reason as Set
 	delete(s.data, key)
 	s.tombs[key] = tombstone{clock: cv, deletedAt: time.Now()}
 	s.mu.Unlock()
 	s.syncDelete(key, cv)
 }
 
-// Expire updates the TTL of an existing key.
+// Expire updates the TTL of an existing, unexpired key and syncs it to peers.
+// Returns false if the key is absent or expired.
 func (s *Store) Expire(key string, ttl time.Duration) bool {
 	s.mu.Lock()
-	e, ok := s.data[key]
-	if ok && !e.expired() {
-		if ttl > 0 {
-			e.ExpiresAt = time.Now().Add(ttl)
-		} else {
-			e.ExpiresAt = time.Time{}
-		}
+	old, ok := s.data[key]
+	if !ok || old.expired() {
+		s.mu.Unlock()
+		return false
 	}
+	// Store a fresh copy rather than mutating: Get reads entries outside the
+	// lock, and peers only accept the new TTL with a newer clock.
+	e := &entry{Value: old.Value, Clock: s.clock.Tick()}
+	if ttl > 0 {
+		e.ExpiresAt = time.Now().Add(ttl)
+	}
+	s.data[key] = e
 	s.mu.Unlock()
-	return ok
+	s.syncSet(key, e)
+	return true
 }
 
 // ─────────────────────────── Atomic operations ─────────────────────

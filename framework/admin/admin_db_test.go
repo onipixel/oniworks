@@ -61,3 +61,11 @@ func TestListAndEditQueriesSoftDeleteScoped(t *testing.T) {
 		}
 	}
 }
+
+func TestTextifyConvertsMySQLByteColumns(t *testing.T) {
+	row := map[string]any{"title": []byte("hello"), "id": int64(1), "note": nil}
+	textify(row)
+	if row["title"] != "hello" || row["id"] != int64(1) || row["note"] != nil {
+		t.Errorf("textify = %#v", row)
+	}
+}

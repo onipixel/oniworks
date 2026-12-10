@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
@@ -107,7 +108,8 @@ func (c *Config) Bool(key string, def bool) bool {
 	return def
 }
 
-// Duration returns the value at key as time.Duration (parsed from string e.g. "5m", "1h").
+// Duration returns the value at key as time.Duration (parsed from string e.g. "5m", "1h";
+// bare numbers are seconds).
 func (c *Config) Duration(key string, def time.Duration) time.Duration {
 	v := c.Get(key)
 	if v == nil {
@@ -123,6 +125,8 @@ func (c *Config) Duration(key string, def time.Duration) time.Duration {
 		}
 		return d
 	case int:
+		return time.Duration(val) * time.Second
+	case int64: // TOML integers
 		return time.Duration(val) * time.Second
 	case float64:
 		return time.Duration(val) * time.Second
@@ -147,7 +151,8 @@ func EnvRequired(key string) string {
 	return v
 }
 
-// All returns a shallow copy of the top-level map.
+// All returns a shallow copy of the top-level map. Nested maps are shared but
+// never mutated afterwards (Set/Merge copy-on-write), so callers must not modify them.
 func (c *Config) All() map[string]any {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -165,11 +170,13 @@ func setNested(m map[string]any, keys []string, value any) {
 		m[keys[0]] = value
 		return
 	}
-	sub, ok := m[keys[0]].(map[string]any)
-	if !ok {
+	// Copy-on-write: maps handed out by Get/All are never mutated.
+	sub, _ := m[keys[0]].(map[string]any)
+	sub = maps.Clone(sub)
+	if sub == nil {
 		sub = make(map[string]any)
-		m[keys[0]] = sub
 	}
+	m[keys[0]] = sub
 	setNested(sub, keys[1:], value)
 }
 
@@ -195,7 +202,9 @@ func mergeInto(dst, src map[string]any) {
 	for k, v := range src {
 		if srcMap, ok := v.(map[string]any); ok {
 			if dstMap, ok := dst[k].(map[string]any); ok {
+				dstMap = maps.Clone(dstMap) // copy-on-write, see setNested
 				mergeInto(dstMap, srcMap)
+				dst[k] = dstMap
 				continue
 			}
 			newMap := make(map[string]any)

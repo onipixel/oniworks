@@ -76,7 +76,12 @@ qdriver, _ := queuedrivers.NewRedis(os.Getenv("REDIS_URL"))
   at-least-once delivery: `Pop` reserves into a processing set, `Ack` clears
   it, and a reaper requeues work abandoned by a crashed worker after its
   visibility timeout. Attempts are counted in Redis at `Pop`, so a job that
-  keeps crashing its worker is dead-lettered after `MaxAttempts`.
+  keeps crashing its worker is dead-lettered after `MaxAttempts`. A job's
+  `Handle` must return once its `ctx` is done: one that outlives the
+  visibility timeout is redelivered to another worker. A job interrupted by
+  `Stop` is requeued without using an attempt, an unknown job class (old
+  worker, new job mid-deploy) is retried rather than dead-lettered, and the
+  dead-letter list keeps the newest 10,000 entries.
 - The **scheduler** runs every job in every process that calls `Start`. Run it
   on one node, or give it a shared lock so each tick runs once cluster-wide:
 
@@ -88,9 +93,12 @@ sched.WithLock(func(ctx context.Context, key string, ttl time.Duration) (bool, e
 
 ## Client behavior across nodes
 
-The `@oniworks/socket` client dedupes events by ID and resumes with
-`last_event_id` after reconnecting. Replay buffers are **per node**: an event
-that originated on another node is replayable only from nodes that saw it.
+The `@oniworks/socket` client dedupes events by ID and, after reconnecting,
+re-subscribes and sends `oni:resume` with its last event ID. Replay buffers are
+**per node**: each node buffers the events it delivered, local or remote, so a
+node that was up when an event was broadcast can replay it. Event IDs start
+with the origin node's wall-clock milliseconds, so keep node clocks in sync
+(NTP): a remote event stamped earlier than the client's last ID is not replayed.
 After a reconnect that lands on a different node, treat the resume as
 best-effort and refetch authoritative state over HTTP.
 

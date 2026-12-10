@@ -46,7 +46,12 @@ func main() {
 	hub.Presence("chat.{room}")
 
 	// Handle chat messages
+	// A channel handler also runs on oni:subscribe (return an error there to
+	// deny the subscription); only broadcast for real messages.
 	hub.Channel("chat.{room}", func(c *realtime.Conn, e *realtime.Event) error {
+		if e.Type == realtime.EventTypeSubscribe {
+			return nil
+		}
 		room := e.Params["room"]
 		slog.Info("chat message", "room", room, "user", c.UserID)
 
@@ -59,6 +64,9 @@ func main() {
 
 	// Handle typing indicators
 	hub.Channel("chat.{room}.typing", func(c *realtime.Conn, e *realtime.Event) error {
+		if e.Type == realtime.EventTypeSubscribe {
+			return nil
+		}
 		room := e.Params["room"]
 		return hub.Broadcast("chat."+room+".typing", map[string]any{
 			"user": c.UserID,

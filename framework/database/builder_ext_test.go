@@ -273,10 +273,11 @@ func TestInsertMapsSQL(t *testing.T) {
 				{"level": "info", "msg": "a"},
 				{"level": "warn", "msg": "b"},
 			}
-			q, args, err := b.buildInsertMaps(rows)
+			cols, vals, err := b.insertMapsRows(rows)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
+			q, args := b.buildInsertMulti(cols, vals)
 			if q != tc.want {
 				t.Fatalf("got %q, want %q", q, tc.want)
 			}
@@ -303,7 +304,7 @@ func TestInsertMapsRejectsMismatchedKeys(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newTestBuilder(DriverPostgres, "t")
-			if _, _, err := b.buildInsertMaps(tc.rows); err == nil {
+			if _, _, err := b.insertMapsRows(tc.rows); err == nil {
 				t.Fatalf("expected mismatched-keys error")
 			}
 		})
@@ -971,7 +972,7 @@ func TestFirstOrCreateMapCreates(t *testing.T) {
 	for _, d := range dialects {
 		t.Run(d.name, func(t *testing.T) {
 			db, f := newFakeDB(d.drv,
-				fakeResult{cols: []string{"id", "email"}}, // miss
+				fakeResult{cols: []string{"id", "email"}},                                              // miss
 				fakeResult{cols: []string{"id", "email"}, rows: [][]driver.Value{{int64(9), "a@b.c"}}}, // re-select
 			)
 			var u focUser

@@ -172,3 +172,40 @@ func TestTimeoutConcurrentNoPanic(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestTimeoutKeepsOuterHeaders verifies headers set by outer middleware before
+// Timeout (session Set-Cookie, CORS Vary) survive when the handler adds values
+// under the same keys.
+func TestTimeoutKeepsOuterHeaders(t *testing.T) {
+	rr := httptest.NewRecorder()
+	c := onihttp.NewContext(rr, httptest.NewRequest("GET", "/", nil), nil)
+	rr.Header().Add("Set-Cookie", "session=abc")
+	rr.Header().Add("Vary", "Origin")
+	_ = Timeout(200 * time.Millisecond)(func(c *onihttp.Context) error {
+		c.Response.Header().Add("Set-Cookie", "flash=1")
+		c.Response.Header().Add("Vary", "Accept-Encoding")
+		return c.NoContent()
+	})(c)
+	if got := rr.Header().Values("Set-Cookie"); len(got) != 2 || got[0] != "session=abc" {
+		t.Fatalf("Set-Cookie = %q, want outer session cookie kept plus handler's", got)
+	}
+	if got := rr.Header().Values("Vary"); len(got) != 2 || got[0] != "Origin" {
+		t.Fatalf("Vary = %q, want Origin kept", got)
+	}
+}
+
+// TestTimeoutKeepsDirectWritesToUntouchedKeys verifies the replay does not
+// revert a header an outer session wrote straight to the real writer during
+// the handler (Regenerate's rotated cookie) back to the pre-handler snapshot.
+func TestTimeoutKeepsDirectWritesToUntouchedKeys(t *testing.T) {
+	rr := httptest.NewRecorder()
+	c := onihttp.NewContext(rr, httptest.NewRequest("GET", "/", nil), nil)
+	rr.Header().Set("Set-Cookie", "session=old")
+	_ = Timeout(200 * time.Millisecond)(func(c *onihttp.Context) error {
+		rr.Header().Set("Set-Cookie", "session=new") // outer session's writer
+		return c.NoContent()
+	})(c)
+	if got := rr.Header().Values("Set-Cookie"); len(got) != 1 || got[0] != "session=new" {
+		t.Fatalf("Set-Cookie = %q, want [session=new]", got)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -146,7 +147,13 @@ func (r *Request) bindXML(dest any) error {
 // struct tags (falling back to the lowercased field name). Supported field
 // kinds: string, bool, all int/uint/float widths, and slices of those.
 func (r *Request) bindForm(dest any) error {
+	// Cap the whole body: ParseMultipartForm's limit only bounds memory, file
+	// parts beyond it spill to temp disk.
+	r.Body = http.MaxBytesReader(nil, r.Body, maxBodyBytes)
 	if err := r.ParseMultipartForm(maxBodyBytes); err != nil {
+		if errors.As(err, new(*http.MaxBytesError)) {
+			return NewHTTPError(http.StatusRequestEntityTooLarge, "request body too large")
+		}
 		// Not multipart, or no file parts — fall back to plain form parsing.
 		if err2 := r.ParseForm(); err2 != nil {
 			return fmt.Errorf("request: parse form: %w", err2)

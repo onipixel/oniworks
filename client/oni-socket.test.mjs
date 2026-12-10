@@ -169,3 +169,25 @@ test("leave unsubscribes and stops delivery", () => {
   ws._emit({ type: "e", channel: "c", payload: {} });
   assert.equal(calls, 0, "no delivery after leave");
 });
+
+test("heartbeat closes a silent socket and reconnects", async () => {
+  const s = newSocket({ heartbeatMs: 10, reconnect: true, reconnectBaseMs: 1, reconnectMaxMs: 1 });
+  const ws1 = MockWebSocket.last;
+  ws1._open();
+  await new Promise((r) => setTimeout(r, 60)); // > 2 intervals with no frame
+  assert.equal(ws1.readyState, 3, "silent socket should be closed");
+  assert.notEqual(MockWebSocket.last, ws1, "expected a reconnect");
+  s.close();
+});
+
+test("heartbeat keeps a socket that receives pongs", async () => {
+  const s = newSocket({ heartbeatMs: 10 });
+  const ws = MockWebSocket.last;
+  ws._open();
+  const pong = setInterval(() => ws._emit({ type: "oni:pong" }), 5);
+  await new Promise((r) => setTimeout(r, 60));
+  clearInterval(pong);
+  assert.equal(ws.readyState, 1, "socket with pongs must stay open");
+  assert.ok(ws.sent.some((m) => m.type === "oni:ping"), "expected pings");
+  s.close();
+});

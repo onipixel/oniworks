@@ -223,6 +223,10 @@ func (m *Manager) psqlCmd(ctx context.Context) *exec.Cmd {
 		"-U", m.cfg.User,
 		"-d", m.cfg.DBName,
 		"--no-password",
+		// Stop at the first error and apply all-or-nothing, instead of
+		// reporting success on a half-restored database.
+		"-v", "ON_ERROR_STOP=1",
+		"--single-transaction",
 	}
 	cmd := exec.CommandContext(ctx, "psql", args...)
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+m.cfg.Password)
@@ -234,6 +238,7 @@ func (m *Manager) mysqlDumpCmd(ctx context.Context) *exec.Cmd {
 		fmt.Sprintf("-h%s", m.cfg.Host),
 		fmt.Sprintf("-P%d", m.cfg.Port),
 		fmt.Sprintf("-u%s", m.cfg.User),
+		"--single-transaction", // consistent InnoDB snapshot without locking tables
 		m.cfg.DBName,
 	}
 	cmd := exec.CommandContext(ctx, "mysqldump", args...)

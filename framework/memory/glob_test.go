@@ -3,7 +3,7 @@ package memory
 import "testing"
 
 // TestGlobMatch covers the wildcard matcher Keys relies on, including the
-// mid-pattern "*" that presence LeaveAll needs.
+// mid-pattern "*".
 func TestGlobMatch(t *testing.T) {
 	cases := []struct {
 		pattern, s string
@@ -28,8 +28,7 @@ func TestGlobMatch(t *testing.T) {
 	}
 }
 
-// TestKeysMidPattern verifies Store.Keys honors a mid-pattern wildcard, the
-// case LeaveAll exercises.
+// TestKeysMidPattern verifies Store.Keys honors a mid-pattern wildcard.
 func TestKeysMidPattern(t *testing.T) {
 	s := New(Options{})
 	s.Set("oni:presence:room_1:conn5", 1, 0)

@@ -2,11 +2,15 @@ package auth
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/onipixel/oniworks/framework/database"
 	"github.com/onipixel/oniworks/framework/session"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -77,7 +81,7 @@ func TestAttemptRegeneratesSessionOnLogin(t *testing.T) {
 	if sess.ID == originalID {
 		t.Fatal("session ID was not rotated on login (session-fixation risk)")
 	}
-	if v, ok := sess.Get("_auth_user_id"); !ok || v != int64(7) {
+	if v, ok := sess.Get("_auth_user_id"); !ok || v != "7" {
 		t.Fatalf("auth user id not set on rotated session: %v ok=%v", v, ok)
 	}
 }
@@ -89,5 +93,79 @@ func TestAttemptUnknownUserStillFails(t *testing.T) {
 	_, err := g.Attempt(context.Background(), "ghost@b.com", "whatever", nil)
 	if !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("got %v, want ErrInvalidCredentials", err)
+	}
+}
+
+type errProvider struct{ err error }
+
+func (p errProvider) FindByID(context.Context, int64) (User, error)     { return nil, p.err }
+func (p errProvider) FindByEmail(context.Context, string) (User, error) { return nil, p.err }
+
+// TestAttemptProviderErrorReturnsWrapped verifies a provider that reports an
+// unknown email as an error (database.ErrNotFound style) still fails with that
+// error, now after the dummy bcrypt compare (same timing as a wrong password).
+func TestAttemptProviderErrorReturnsWrapped(t *testing.T) {
+	notFound := errors.New("record not found")
+	g := NewGuard(errProvider{err: notFound}, nil, goodSecret)
+	if _, err := g.Attempt(context.Background(), "ghost@b.com", "whatever", nil); !errors.Is(err, notFound) {
+		t.Fatalf("got %v, want wrapped provider error", err)
+	}
+}
+
+// TestAttemptNotFoundLooksLikeWrongPassword: an unknown email must return the
+// same error as a wrong password, or apps leak which emails exist.
+func TestAttemptNotFoundLooksLikeWrongPassword(t *testing.T) {
+	for _, nf := range []error{database.ErrNotFound, sql.ErrNoRows} {
+		g := NewGuard(errProvider{err: nf}, nil, goodSecret)
+		if _, err := g.Attempt(context.Background(), "ghost@b.com", "x", nil); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("%v: got %v, want ErrInvalidCredentials", nf, err)
+		}
+	}
+}
+
+type idProvider struct{ got *int64 }
+
+func (p idProvider) FindByID(_ context.Context, id int64) (User, error) {
+	*p.got = id
+	return acct{id: id}, nil
+}
+func (p idProvider) FindByEmail(context.Context, string) (User, error) { return nil, nil }
+
+// TestUserFromSessionIDSurvivesJSON verifies a user ID above 2^53 survives a
+// JSON round trip (what the Redis store does) and loads the same account, and
+// that legacy int64 values still work.
+func TestUserFromSessionIDSurvivesJSON(t *testing.T) {
+	const big = int64(9007199254740993) // 2^53 + 1: not representable as float64
+	hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	g := NewGuard(provider{u: acct{id: big, email: "a@b.com", hash: string(hash)}}, nil, goodSecret)
+	mgr := session.NewManager(newMemStore())
+	sess, _ := mgr.Start(context.Background(), httptest.NewRequest("POST", "/login", nil), httptest.NewRecorder())
+	if _, err := g.Attempt(context.Background(), "a@b.com", "pw", sess); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := sess.Get("_auth_user_id")
+	raw, _ := json.Marshal(map[string]any{"_auth_user_id": v})
+	var data map[string]any
+	_ = json.Unmarshal(raw, &data)
+
+	var got int64
+	store := newMemStore()
+	store.data["sid"] = data
+	m := session.NewManager(store)
+	req := httptest.NewRequest("GET", "/", nil)
+	req.AddCookie(&http.Cookie{Name: session.DefaultConfig().CookieName, Value: "sid"})
+	loaded, err := m.Start(context.Background(), req, httptest.NewRecorder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gi := NewGuard(idProvider{got: &got}, nil, goodSecret)
+	if _, err := gi.UserFromSession(context.Background(), loaded); err != nil || got != big {
+		t.Fatalf("FindByID got %d (err %v), want %d", got, err, big)
+	}
+
+	got = 0
+	loaded.Set("_auth_user_id", big) // legacy int64 value (memory store)
+	if _, err := gi.UserFromSession(context.Background(), loaded); err != nil || got != big {
+		t.Fatalf("legacy int64: FindByID got %d, want %d", got, big)
 	}
 }

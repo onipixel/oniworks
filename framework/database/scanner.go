@@ -18,13 +18,9 @@ type structInfo struct {
 	// columns lists the mapped column names in field declaration order.
 	columns []string
 
-	pkCol    string // column name of the primary key field
-	pkIndex  []int  // field index path for PK
-	autoID   bool   // true if PK is auto-increment
-
-	autoTimeCols []string
-	insertCols   []string
-	updateCols   []string
+	pkCol   string // column name of the primary key field
+	pkIndex []int  // field index path for PK
+	autoID  bool   // true if PK is auto-increment
 
 	// relations: maps exported field name → relationDef
 	relations map[string]relationDef
@@ -85,22 +81,6 @@ func buildStructInfo(t reflect.Type) *structInfo {
 			info.pkIndex = []int{i}
 			info.autoID = containsOpt(opts, "autoIncrement")
 		}
-		if containsOpt(opts, "autoTime") {
-			info.autoTimeCols = append(info.autoTimeCols, colName)
-		}
-	}
-
-	for col := range info.fields {
-		if col == info.pkCol && info.autoID {
-			continue
-		}
-		info.insertCols = append(info.insertCols, col)
-	}
-	for col := range info.fields {
-		if col == info.pkCol {
-			continue
-		}
-		info.updateCols = append(info.updateCols, col)
 	}
 	return info
 }
@@ -660,17 +640,25 @@ func parseRelationTag(tag string, f reflect.StructField, idx []int) relationDef 
 	return rel
 }
 
+// toSnake maps a Go field name to a column name, treating a run of capitals
+// as one word: AuthorID → author_id, HTTPCode → http_code, UserIDs → user_ids.
 func toSnake(s string) string {
+	r := []rune(s)
+	upper := func(i int) bool { return i >= 0 && i < len(r) && r[i] >= 'A' && r[i] <= 'Z' }
+	lower := func(i int) bool { return i < len(r) && (r[i] < 'A' || r[i] > 'Z') && r[i] != '_' }
 	var out strings.Builder
-	for i, r := range s {
-		if r >= 'A' && r <= 'Z' {
-			if i > 0 {
-				out.WriteByte('_')
-			}
-			out.WriteRune(r + 32)
-		} else {
-			out.WriteRune(r)
+	for i, c := range r {
+		if !upper(i) {
+			out.WriteRune(c)
+			continue
 		}
+		// A capital starts a word after a lowercase letter/digit, or when it ends an
+		// acronym and begins a new word (HTTP|Code) — but not before a plural "s" (IDs).
+		plural := i+1 < len(r) && r[i+1] == 's' && (i+2 == len(r) || upper(i+2))
+		if i > 0 && (lower(i-1) || (upper(i-1) && lower(i+1) && !plural)) {
+			out.WriteByte('_')
+		}
+		out.WriteRune(c + 32)
 	}
 	return out.String()
 }

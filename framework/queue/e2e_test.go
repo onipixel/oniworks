@@ -154,6 +154,39 @@ func TestJobRequeuedOnGracefulShutdown(t *testing.T) {
 	if len(d.DeadLetters()) != 0 {
 		t.Fatalf("job should not be dead-lettered on first failure, got %d", len(d.DeadLetters()))
 	}
+	// Stop caused the failure: no backoff, and the attempt was given back.
+	p, _ := d.Pop(context.Background(), "default")
+	if p == nil || p.Attempts != 1 {
+		t.Fatalf("after shutdown requeue: p=%+v, want immediately ready with attempts 1", p)
+	}
+}
+
+// An unknown class (e.g. a newer worker's job seen by an old worker mid-deploy)
+// is retried with backoff; only undecodable data is dead-lettered at once.
+func TestUnknownClassRetriedBadDataDead(t *testing.T) {
+	d := drivers.NewMemory()
+	ctx := context.Background()
+	_ = d.Push(ctx, "default", &queue.Payload{Class: "NoSuchJob", Data: []byte(`{}`), ID: "unknown", Queue: "default", MaxAttempts: 3, AvailableAt: time.Now()})
+	_ = d.Push(ctx, "default", &queue.Payload{Class: "EchoJob", Data: []byte(`{bad`), ID: "bad", Queue: "default", MaxAttempts: 3, AvailableAt: time.Now()})
+
+	m := queue.NewManager(d, queue.Options{Workers: 1, PollInterval: time.Millisecond})
+	go m.Work()
+	deadline := time.Now().Add(2 * time.Second)
+	for (len(d.DeadLetters()) == 0 || d.InFlight() != 0) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	m.Stop()
+
+	if dl := d.DeadLetters(); len(dl) != 1 || dl[0].ID != "bad" {
+		t.Fatalf("dead letters = %+v, want only the undecodable job", dl)
+	}
+	if d.Size("default") != 1 || d.InFlight() != 0 {
+		t.Fatalf("size=%d inflight=%d, want the unknown-class job requeued", d.Size("default"), d.InFlight())
+	}
+	if p, _ := d.Pop(ctx, "default"); p != nil {
+		t.Fatalf("unknown-class job requeued without backoff: %+v", p)
+	}
 }
 
 // TestBackoffCapped verifies the exponential backoff saturates instead of

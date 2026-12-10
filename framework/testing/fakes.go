@@ -1,15 +1,32 @@
 package testing
 
 import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
 	"sync"
 	stdtesting "testing"
 	"time"
+
+	"github.com/onipixel/oniworks/framework/mail"
+	"github.com/onipixel/oniworks/framework/queue"
+	"github.com/onipixel/oniworks/framework/storage"
+)
+
+var (
+	_ mail.Transport = (*FakeMail)(nil)
+	_ queue.Driver   = (*FakeQueue)(nil)
+	_ storage.Disk   = (*FakeStorage)(nil)
 )
 
 // ─────────────────────────── FakeMail ─────────────────────────────
 
-// FakeMail records outgoing emails for use in tests.
-// Inject it in place of a real mail.Mailer to avoid actual SMTP.
+// FakeMail records outgoing emails for use in tests. It is a mail.Transport:
+// mailer.WithTransport(fake) sends nothing and records every message.
 type FakeMail struct {
 	mu   sync.RWMutex
 	Sent []FakeMessage
@@ -30,6 +47,12 @@ func (f *FakeMail) Record(msg FakeMessage) {
 	f.mu.Lock()
 	f.Sent = append(f.Sent, msg)
 	f.mu.Unlock()
+}
+
+// Send implements mail.Transport by recording msg.
+func (f *FakeMail) Send(msg *mail.Message) error {
+	f.Record(FakeMessage{To: msg.Recipients(), Subject: msg.SubjectLine(), HTML: msg.HTMLBody(), Text: msg.TextBody()})
+	return nil
 }
 
 // Count returns the number of emails sent.
@@ -88,7 +111,9 @@ func (f *FakeMail) Reset() {
 
 // ─────────────────────────── FakeQueue ────────────────────────────
 
-// FakeQueue records dispatched jobs for use in tests.
+// FakeQueue is a queue.Driver that records dispatched jobs for use in tests.
+// It never hands jobs back to workers: wrap it in queue.NewManager and assert
+// on what was dispatched.
 type FakeQueue struct {
 	mu   sync.RWMutex
 	Jobs []FakeJob
@@ -108,6 +133,24 @@ func (fq *FakeQueue) Record(job FakeJob) {
 	fq.Jobs = append(fq.Jobs, job)
 	fq.mu.Unlock()
 }
+
+// Push records p (queue.Driver). Payload is the job's JSON (json.RawMessage).
+func (fq *FakeQueue) Push(_ context.Context, q string, p *queue.Payload) error {
+	fq.Record(FakeJob{Class: p.Class, Queue: q, Payload: p.Data, Delay: max(time.Until(p.AvailableAt), 0)})
+	return nil
+}
+
+// Pop always reports an empty queue: recorded jobs are never executed.
+func (fq *FakeQueue) Pop(context.Context, string) (*queue.Payload, error) { return nil, nil }
+
+// Ack is a no-op (queue.Driver).
+func (fq *FakeQueue) Ack(context.Context, *queue.Payload) error { return nil }
+
+// Dead is a no-op (queue.Driver).
+func (fq *FakeQueue) Dead(context.Context, *queue.Payload) error { return nil }
+
+// Release is a no-op (queue.Driver).
+func (fq *FakeQueue) Release(context.Context, *queue.Payload, time.Duration) error { return nil }
 
 // Count returns the number of dispatched jobs.
 func (fq *FakeQueue) Count() int {
@@ -170,12 +213,107 @@ func (fs *FakeStorage) Has(path string) bool {
 	return ok
 }
 
-// Get returns the stored bytes for path.
-func (fs *FakeStorage) Get(path string) ([]byte, bool) {
+// Contents returns the stored bytes for path.
+func (fs *FakeStorage) Contents(path string) ([]byte, bool) {
 	fs.mu.RLock()
 	defer fs.mu.RUnlock()
 	b, ok := fs.Objects[path]
 	return b, ok
+}
+
+func notFound(path string) error { return fmt.Errorf("fake storage: %q: %w", path, os.ErrNotExist) }
+
+// Put stores the contents of r at path (storage.Disk).
+func (fs *FakeStorage) Put(_ context.Context, path string, r io.Reader, _ ...storage.PutOptions) error {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.Objects == nil {
+		fs.Objects = make(map[string][]byte)
+	}
+	fs.Objects[path] = b
+	return nil
+}
+
+// Get returns a reader for the object at path (storage.Disk).
+func (fs *FakeStorage) Get(_ context.Context, path string) (io.ReadCloser, error) {
+	b, ok := fs.Contents(path)
+	if !ok {
+		return nil, notFound(path)
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+// Delete removes path; deleting a missing object is not an error (storage.Disk).
+func (fs *FakeStorage) Delete(_ context.Context, path string) error {
+	fs.mu.Lock()
+	delete(fs.Objects, path)
+	fs.mu.Unlock()
+	return nil
+}
+
+// Exists reports whether path is stored (storage.Disk).
+func (fs *FakeStorage) Exists(_ context.Context, path string) (bool, error) {
+	return fs.Has(path), nil
+}
+
+// URL returns "/" + path (storage.Disk).
+func (fs *FakeStorage) URL(path string) string { return "/" + path }
+
+// SignedURL returns URL(path) (storage.Disk).
+func (fs *FakeStorage) SignedURL(_ context.Context, path string, _ time.Duration) (string, error) {
+	return fs.URL(path), nil
+}
+
+// List returns the stored keys under prefix, sorted (storage.Disk).
+func (fs *FakeStorage) List(_ context.Context, prefix string) ([]string, error) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	var keys []string
+	for k := range fs.Objects {
+		if strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+// Size returns the byte size of path (storage.Disk).
+func (fs *FakeStorage) Size(_ context.Context, path string) (int64, error) {
+	b, ok := fs.Contents(path)
+	if !ok {
+		return 0, notFound(path)
+	}
+	return int64(len(b)), nil
+}
+
+// Copy duplicates src to dst (storage.Disk).
+func (fs *FakeStorage) Copy(_ context.Context, src, dst string) error {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	b, ok := fs.Objects[src]
+	if !ok {
+		return notFound(src)
+	}
+	fs.Objects[dst] = bytes.Clone(b)
+	return nil
+}
+
+// Move renames src to dst (storage.Disk).
+func (fs *FakeStorage) Move(_ context.Context, src, dst string) error {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	b, ok := fs.Objects[src]
+	if !ok {
+		return notFound(src)
+	}
+	delete(fs.Objects, src)
+	fs.Objects[dst] = b
+	return nil
 }
 
 // AssertStored fails if path was not stored.

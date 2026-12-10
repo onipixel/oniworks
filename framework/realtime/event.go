@@ -19,7 +19,7 @@ type Event struct {
 	// ID is a server-assigned monotonic event ID used for reconnect/resume.
 	ID string `json:"id,omitempty"`
 
-	// Type classifies the event (e.g. "chat.message", "presence.join").
+	// Type classifies the event (e.g. "chat.message", "broadcast").
 	Type string `json:"type"`
 
 	// Channel is the pub/sub channel this event belongs to.
@@ -47,7 +47,9 @@ var eventCounter uint64
 // newEventID returns a short lexicographically sortable ID.
 func newEventID() string {
 	ts := time.Now().UnixMilli()
-	n := atomic.AddUint64(&eventCounter, 1)
+	// uint32 keeps the ID fixed-width (string order = time order, see
+	// ringBuffer.since); the counter only breaks ties within one millisecond.
+	n := uint32(atomic.AddUint64(&eventCounter, 1))
 	return fmt.Sprintf("%013x%08x", ts, n)
 }
 
@@ -82,7 +84,6 @@ func (e *Event) Encode() ([]byte, error) {
 // System event types (reserved — prefixed with "oni:")
 const (
 	EventTypeConnect     = "oni:connect"
-	EventTypeDisconnect  = "oni:disconnect"
 	EventTypeError       = "oni:error"
 	EventTypePing        = "oni:ping"
 	EventTypePong        = "oni:pong"

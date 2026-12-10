@@ -90,7 +90,7 @@ func (s *S3) Put(ctx context.Context, path string, r io.Reader, opts ...PutOptio
 
 	input := &s3.PutObjectInput{
 		Bucket:      aws.String(s.cfg.Bucket),
-		Key:         aws.String(path),
+		Key:         aws.String(s3Key(path)),
 		Body:        r,
 		ContentType: aws.String(ct),
 		Metadata:    meta,
@@ -109,7 +109,7 @@ func (s *S3) Put(ctx context.Context, path string, r io.Reader, opts ...PutOptio
 func (s *S3) Get(ctx context.Context, path string) (io.ReadCloser, error) {
 	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s.cfg.Bucket),
-		Key:    aws.String(path),
+		Key:    aws.String(s3Key(path)),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("storage/s3: get %q: %w", path, err)
@@ -120,7 +120,7 @@ func (s *S3) Get(ctx context.Context, path string) (io.ReadCloser, error) {
 func (s *S3) Delete(ctx context.Context, path string) error {
 	_, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 		Bucket: aws.String(s.cfg.Bucket),
-		Key:    aws.String(path),
+		Key:    aws.String(s3Key(path)),
 	})
 	if err != nil {
 		return fmt.Errorf("storage/s3: delete %q: %w", path, err)
@@ -131,7 +131,7 @@ func (s *S3) Delete(ctx context.Context, path string) error {
 func (s *S3) Exists(ctx context.Context, path string) (bool, error) {
 	_, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(s.cfg.Bucket),
-		Key:    aws.String(path),
+		Key:    aws.String(s3Key(path)),
 	})
 	if err != nil {
 		// Only a genuine 404 means "does not exist". Network/auth/throttle errors
@@ -148,13 +148,18 @@ func (s *S3) Exists(ctx context.Context, path string) (bool, error) {
 }
 
 // escapeKey percent-encodes an object key for use in a URL path, preserving
-// "/" separators (e.g. "dir/file name.txt" -> "dir/file%20name.txt").
+// "/" separators (e.g. "dir/file name.txt" -> "dir/file%20name.txt"). '+' is
+// escaped too: S3 decodes it as a space in URL paths and CopySource.
 func escapeKey(key string) string {
-	return (&url.URL{Path: key}).EscapedPath()
+	return strings.ReplaceAll((&url.URL{Path: key}).EscapedPath(), "+", "%2B")
 }
 
+// s3Key normalizes a caller's path to an object key: S3 keys have no leading
+// '/', so "/a.png" and "a.png" must name the same object in every method.
+func s3Key(p string) string { return strings.TrimLeft(p, "/") }
+
 func (s *S3) URL(path string) string {
-	key := escapeKey(strings.TrimLeft(path, "/"))
+	key := escapeKey(s3Key(path))
 	if s.cfg.BaseURL != "" {
 		return strings.TrimRight(s.cfg.BaseURL, "/") + "/" + key
 	}
@@ -164,7 +169,7 @@ func (s *S3) URL(path string) string {
 func (s *S3) SignedURL(ctx context.Context, path string, ttl time.Duration) (string, error) {
 	out, err := s.pre.PresignGetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(s.cfg.Bucket),
-		Key:    aws.String(path),
+		Key:    aws.String(s3Key(path)),
 	}, func(o *s3.PresignOptions) {
 		o.Expires = ttl
 	})
@@ -178,7 +183,7 @@ func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
 	var keys []string
 	paginator := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
 		Bucket: aws.String(s.cfg.Bucket),
-		Prefix: aws.String(prefix),
+		Prefix: aws.String(s3Key(prefix)),
 	})
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
@@ -195,7 +200,7 @@ func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
 func (s *S3) Size(ctx context.Context, path string) (int64, error) {
 	out, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket: aws.String(s.cfg.Bucket),
-		Key:    aws.String(path),
+		Key:    aws.String(s3Key(path)),
 	})
 	if err != nil {
 		return 0, fmt.Errorf("storage/s3: size %q: %w", path, err)
@@ -209,11 +214,11 @@ func (s *S3) Size(ctx context.Context, path string) (int64, error) {
 func (s *S3) Copy(ctx context.Context, src, dst string) error {
 	// CopySource must be URL-encoded; keys containing spaces or other reserved
 	// characters break the request otherwise.
-	source := escapeKey(s.cfg.Bucket + "/" + strings.TrimLeft(src, "/"))
+	source := escapeKey(s.cfg.Bucket + "/" + s3Key(src))
 	_, err := s.client.CopyObject(ctx, &s3.CopyObjectInput{
 		Bucket:     aws.String(s.cfg.Bucket),
 		CopySource: aws.String(source),
-		Key:        aws.String(dst),
+		Key:        aws.String(s3Key(dst)),
 	})
 	if err != nil {
 		return fmt.Errorf("storage/s3: copy %q -> %q: %w", src, dst, err)

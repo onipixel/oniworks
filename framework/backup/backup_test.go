@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -72,5 +73,24 @@ func TestBackupUnsupportedDriverLeavesNoFile(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("unsupported driver left files behind: %v", entries)
+	}
+}
+
+func TestRestoreAndDumpArgs(t *testing.T) {
+	m := New(Config{Host: "h", Port: 5432, User: "u", DBName: "db"})
+	has := func(args []string, want ...string) bool {
+		for i := range args {
+			if i+len(want) <= len(args) && slices.Equal(args[i:i+len(want)], want) {
+				return true
+			}
+		}
+		return false
+	}
+	psql := m.psqlCmd(context.Background()).Args
+	if !has(psql, "-v", "ON_ERROR_STOP=1") || !has(psql, "--single-transaction") {
+		t.Errorf("psql args = %v", psql)
+	}
+	if dump := m.mysqlDumpCmd(context.Background()).Args; !has(dump, "--single-transaction") || dump[len(dump)-1] != "db" {
+		t.Errorf("mysqldump args = %v", dump)
 	}
 }

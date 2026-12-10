@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/onipixel/oniworks/framework/auth"
 	onihttp "github.com/onipixel/oniworks/framework/http"
@@ -43,7 +42,7 @@ func Auth(guard *auth.Guard, sessions *session.Manager) onihttp.MiddlewareFunc {
 			case user == nil:
 				// Negotiate on what the client ACCEPTS, not the request
 				// Content-Type: API GETs have no body but still expect JSON.
-				if wantsJSON(c) || c.IsAJAX() {
+				if c.Request.WantsJSON() || c.IsAJAX() {
 					err = c.JSON(http.StatusUnauthorized, onihttp.Map{"error": "unauthenticated"})
 				} else {
 					err = c.Redirect(http.StatusFound, "/login")
@@ -59,12 +58,6 @@ func Auth(guard *auth.Guard, sessions *session.Manager) onihttp.MiddlewareFunc {
 			return err
 		}
 	}
-}
-
-// wantsJSON reports whether the client prefers a JSON response, based on the
-// Accept header.
-func wantsJSON(c *onihttp.Context) bool {
-	return strings.Contains(c.Request.Header.Get("Accept"), "application/json")
 }
 
 // AuthJWT returns a JWT bearer token authentication middleware.

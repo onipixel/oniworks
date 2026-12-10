@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -116,8 +117,10 @@ func (l *Local) Exists(_ context.Context, path string) (bool, error) {
 	return err == nil, err
 }
 
-func (l *Local) URL(path string) string {
-	return l.baseURL + "/" + strings.TrimLeft(filepath.ToSlash(path), "/")
+// URL returns the public URL for p, cleaned like abs (so ".." cannot climb
+// out of the base path) and percent-encoded ('#', '?', ' ' and '+' are safe).
+func (l *Local) URL(p string) string {
+	return l.baseURL + escapeKey(path.Clean("/"+filepath.ToSlash(p)))
 }
 
 // ErrSignedURLUnsupported is returned by drivers that cannot produce

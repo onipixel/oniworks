@@ -160,3 +160,20 @@ func TestNewFromConfigDefaultsToTLS(t *testing.T) {
 		t.Fatalf("NewFromConfig default encryption = %q, want tls (no cleartext fallback)", m.cfg.Encryption)
 	}
 }
+
+// Port 587 is a STARTTLS port: defaulting it to implicit TLS times out every send.
+func TestDefaultEncryptionByPort(t *testing.T) {
+	for port, want := range map[int]string{587: "starttls", 465: "tls", 25: "tls"} {
+		if got := New(Config{Port: port}).cfg.Encryption; got != want {
+			t.Errorf("port %d: encryption = %q, want %q", port, got, want)
+		}
+	}
+	if got := New(Config{Port: 587, Encryption: "tls"}).cfg.Encryption; got != "tls" {
+		t.Errorf("explicit encryption overridden: %q", got)
+	}
+	cfg := config.New()
+	cfg.Set("mail.port", 587)
+	if got := NewFromConfig(cfg).cfg.Encryption; got != "starttls" {
+		t.Errorf("NewFromConfig port 587: encryption = %q, want starttls", got)
+	}
+}

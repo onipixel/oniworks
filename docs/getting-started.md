@@ -56,6 +56,8 @@ With `--frontend` you also get:
 package main
 
 import (
+    "log"
+
     "github.com/onipixel/oniworks/framework/app"
     onihttp "github.com/onipixel/oniworks/framework/http"
     "github.com/onipixel/oniworks/framework/middleware"
@@ -80,7 +82,9 @@ func main() {
         })
     })
 
-    oni.Serve()
+    if err := oni.Serve(); err != nil {
+        log.Fatal(err)
+    }
 }
 ```
 

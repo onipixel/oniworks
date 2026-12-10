@@ -5,6 +5,7 @@ package health
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"sync"
@@ -80,24 +81,39 @@ func (r *Registry) Run(ctx context.Context) Response {
 	copy(checks, r.checks)
 	r.mu.RUnlock()
 
+	// Results come back over a channel, so a check still running after ctx
+	// expires never writes to anything Run reads. A panicking check fails
+	// instead of crashing the process.
+	type outcome struct {
+		name string
+		res  Result
+	}
+	ch := make(chan outcome, len(checks))
 	results := make(map[string]Result, len(checks))
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-
 	for _, c := range checks {
-		c := c
-		wg.Add(1)
+		results[c.Name] = Result{Status: StatusFail, Message: "check timed out"}
 		go func() {
-			defer wg.Done()
 			start := time.Now()
-			res := c.Fn(ctx)
-			res.Latency = time.Since(start)
-			mu.Lock()
-			results[c.Name] = res
-			mu.Unlock()
+			var res Result
+			defer func() {
+				if p := recover(); p != nil {
+					res = Result{Status: StatusFail, Message: fmt.Sprintf("check panicked: %v", p)}
+				}
+				res.Latency = time.Since(start)
+				ch <- outcome{c.Name, res}
+			}()
+			res = c.Fn(ctx)
 		}()
 	}
-	wg.Wait()
+wait:
+	for range checks {
+		select {
+		case o := <-ch:
+			results[o.name] = o.res
+		case <-ctx.Done():
+			break wait // unfinished checks keep their "timed out" fail
+		}
+	}
 
 	overall := StatusPass
 	for _, res := range results {
