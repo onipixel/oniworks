@@ -263,3 +263,15 @@ func TestClusterLockNoQuorum(t *testing.T) {
 		t.Fatal("CGet without a majority must fail, not serve a possibly stale value")
 	}
 }
+
+func TestOversizedCommandRefused(t *testing.T) {
+	s := New(Options{NodeID: "solo"})
+	defer s.Shutdown()
+	big := make([]byte, MaxCommandBytes+1)
+	if _, _, err := s.CompareAndSwapCtx(ctx5s(t), "blob", 0, big, 0); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("CAS with a %d-byte value = %v, want ErrTooLarge", len(big), err)
+	}
+	if err := s.QueuePush(ctx5s(t), "q", "j", big, time.Now()); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("QueuePush with a %d-byte job = %v, want ErrTooLarge", len(big), err)
+	}
+}

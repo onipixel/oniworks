@@ -46,6 +46,8 @@ type coordinator struct {
 
 	readc chan readWait
 
+	chunks chunkAssembler // large snapshot messages being reassembled (loop only)
+
 	mu             sync.Mutex
 	waiters        map[reqID]chan any // proposer waiting for its command's result
 	reads          map[string]readWait
@@ -114,6 +116,7 @@ func newCoordinator(s *Store, g *gossipTransport, members []string, dir string, 
 		stopc: make(chan struct{}), donec: make(chan struct{}), failed: make(chan struct{}),
 		tick: tick, waiters: map[reqID]chan any{}, compactEvery: 10000, sm: sm,
 		readc: make(chan readWait), reads: map[string]readWait{}, expiring: map[string]time.Time{},
+		chunks: chunkAssembler{},
 	}
 	if c.tick <= 0 {
 		c.tick = defaultCoordTick
@@ -223,7 +226,118 @@ func (c *coordinator) handle(m gossipMsg) {
 		if c.r.IsLeader() {
 			_ = c.r.Propose(m.Data) // lost if we just stepped down: the caller times out
 		}
+	case "raft-chunk":
+		if full := c.chunks.add(m.Chunk); full != nil {
+			c.r.Step(*full)
+		}
 	}
+}
+
+// ─────────────────────────── large snapshots ─────────────────────────
+
+const (
+	// snapChunkBytes splits snapshot messages well under the 8 MiB gossip
+	// frame limit.
+	snapChunkBytes = 4 << 20
+	// maxSnapshotBytes bounds what a receiver will reassemble.
+	maxSnapshotBytes = 1 << 30
+)
+
+// snapChunk is one part of a snapshot message too big for one frame. The
+// first carries the message itself (Head) with its data removed.
+type snapChunk struct {
+	From  uint64 // sender's raft ID
+	ID    uint64 // the transfer
+	Seq   int
+	Total int
+	Data  []byte
+	Head  *raft.Message
+}
+
+// sendRaft sends a consensus message, splitting a large snapshot into chunks.
+// A lost chunk needs no retry logic: the follower never answers, and the
+// leader resends the whole snapshot after an election timeout.
+func (c *coordinator) sendRaft(m raft.Message) {
+	to := c.names[m.To]
+	if m.Type != raft.MsgSnap || m.Snapshot == nil || len(m.Snapshot.Data) <= snapChunkBytes {
+		c.g.sendTo(to, gossipMsg{Type: "raft", Raft: &m})
+		return
+	}
+	for _, ch := range splitSnapshot(m, c.self, snapChunkBytes) {
+		c.g.sendTo(to, gossipMsg{Type: "raft-chunk", Chunk: ch})
+	}
+}
+
+// splitSnapshot cuts a snapshot message into chunks of at most size bytes.
+func splitSnapshot(m raft.Message, from uint64, size int) []*snapChunk {
+	data := m.Snapshot.Data
+	snap := *m.Snapshot
+	snap.Data = nil
+	head := m
+	head.Snapshot = &snap
+	var idb [8]byte
+	_, _ = rand.Read(idb[:])
+	id := binary.BigEndian.Uint64(idb[:])
+	total := (len(data) + size - 1) / size
+	out := make([]*snapChunk, total)
+	for i := range total {
+		out[i] = &snapChunk{From: from, ID: id, Seq: i, Total: total, Data: data[i*size : min((i+1)*size, len(data))]}
+	}
+	out[0].Head = &head
+	return out
+}
+
+// chunkAssembler rebuilds chunked snapshot messages, one transfer per sender.
+// Loop-owned: not safe for concurrent use.
+type chunkAssembler map[uint64]*assembly
+
+type assembly struct {
+	id    uint64
+	parts [][]byte
+	got   int
+	size  int
+	head  *raft.Message
+}
+
+// add records ch and returns the full message once every chunk arrived.
+func (ca chunkAssembler) add(ch *snapChunk) *raft.Message {
+	if ch == nil || ch.Total <= 0 || ch.Seq < 0 || ch.Seq >= ch.Total ||
+		ch.Total > maxSnapshotBytes/snapChunkBytes+1 {
+		return nil
+	}
+	a := ca[ch.From]
+	if a == nil || a.id != ch.ID {
+		if ch.Seq != 0 {
+			return nil // a stray chunk of an abandoned transfer
+		}
+		a = &assembly{id: ch.ID, parts: make([][]byte, ch.Total)} // a new transfer replaces the old
+		ca[ch.From] = a
+	}
+	if len(a.parts) != ch.Total || a.parts[ch.Seq] != nil {
+		return nil // inconsistent, or a duplicate
+	}
+	a.parts[ch.Seq] = ch.Data
+	a.got++
+	a.size += len(ch.Data)
+	if ch.Head != nil {
+		a.head = ch.Head
+	}
+	if a.size > maxSnapshotBytes {
+		delete(ca, ch.From)
+		return nil
+	}
+	if a.got < len(a.parts) || a.head == nil || a.head.Snapshot == nil {
+		return nil
+	}
+	delete(ca, ch.From)
+	full := *a.head
+	snap := *full.Snapshot
+	snap.Data = make([]byte, 0, a.size)
+	for _, p := range a.parts {
+		snap.Data = append(snap.Data, p...)
+	}
+	full.Snapshot = &snap
+	return &full
 }
 
 // propose runs on the loop: propose locally when leading, else forward to
@@ -247,11 +361,7 @@ func (c *coordinator) processReady() error {
 			return err
 		}
 		for i := range rd.Messages { // 2. send
-			// shortcut: a snapshot message larger than the 8 MiB gossip frame
-			// is dropped by the writer, so a follower that needs it never
-			// catches up; chunk MsgSnap once the state machine can get that big.
-			m := rd.Messages[i]
-			c.g.sendTo(c.names[m.To], gossipMsg{Type: "raft", Raft: &m})
+			c.sendRaft(rd.Messages[i])
 		}
 		if rd.Snapshot != nil { // 3. apply
 			c.sm.restore(rd.Snapshot.Data)

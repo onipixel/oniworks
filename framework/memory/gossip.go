@@ -50,6 +50,7 @@ type gossipMsg struct {
 	Items     []gossipMsg   // for batch: catch-up state items
 	Raft      *raft.Message // for raft: a consensus message
 	Data      []byte        // for raft-fwd: a proposal forwarded to the leader
+	Chunk     *snapChunk    // for raft-chunk: part of a large snapshot message
 }
 
 // raftQueueSize is the per-peer queue for consensus messages, separate from
@@ -533,7 +534,7 @@ func (g *gossipTransport) readLoop(conn net.Conn) {
 
 func (g *gossipTransport) applyMsg(msg gossipMsg) {
 	switch msg.Type {
-	case "raft", "raft-fwd":
+	case "raft", "raft-fwd", "raft-chunk":
 		if c := g.store.coord; c != nil {
 			c.recv(msg)
 		}

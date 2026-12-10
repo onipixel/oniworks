@@ -28,7 +28,16 @@ var (
 	// through Redis), so there is no consensus log; a node-local lock would
 	// silently protect nothing. Give every Peers entry an ID.
 	ErrNotClustered = errors.New("memory: coordinated operations need Peers with node IDs (\"id@host:port\")")
+	// ErrTooLarge: one coordinated command (a value, a queued job) is over
+	// MaxCommandBytes. Every command crosses the network in one message, so
+	// a larger one could never replicate; store big blobs elsewhere and
+	// coordinate on a reference to them.
+	ErrTooLarge = fmt.Errorf("memory: coordinated command over %d bytes", MaxCommandBytes)
 )
+
+// MaxCommandBytes is the largest coordinated command (value or queued job
+// payload plus a few bytes of framing).
+const MaxCommandBytes = 4 << 20
 
 // coordOps is the consensus log (a cluster) or the local stand-in (one node).
 type coordOps interface {
@@ -54,6 +63,9 @@ func (s *Store) runCmd(ctx context.Context, c coordCmd) (coordResult, error) {
 	data, err := encodeCmd(c)
 	if err != nil {
 		return coordResult{}, fmt.Errorf("memory: value of type %T can't be encoded (gob.Register it): %w", c.Value, err)
+	}
+	if len(data) > MaxCommandBytes {
+		return coordResult{}, ErrTooLarge
 	}
 	res, err := ops.Propose(ctx, data)
 	if err != nil {

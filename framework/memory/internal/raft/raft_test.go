@@ -122,3 +122,33 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		}()
 	}
 }
+
+// TestAppendBatchesBoundedBySize: a batch stops at the byte budget (but
+// always carries at least one entry), so big entries can't build a message
+// the transport would refuse.
+func TestAppendBatchesBoundedBySize(t *testing.T) {
+	c := newCluster(t, 3, 64)
+	for _, id := range c.ids {
+		c.nodes[id].maxMsgBytes = 100
+	}
+	c.elect(1, among(1, 2, 3))
+	c.pump(among(1, 2, 3))
+	big := make([]byte, 60)
+	for range 5 {
+		_ = c.nodes[1].Propose(big)
+	}
+	c.flush()
+	for _, m := range c.queue {
+		size := 0
+		for _, e := range m.Entries {
+			size += len(e.Data)
+		}
+		if m.Type == MsgApp && len(m.Entries) > 1 && size > 100 {
+			t.Fatalf("MsgApp with %d entries, %d bytes: over the 100-byte budget", len(m.Entries), size)
+		}
+	}
+	c.pump(among(1, 2, 3))
+	if c.nodes[2].commit != c.nodes[1].commit || c.nodes[1].commit < 6 {
+		t.Fatalf("entries didn't replicate: leader %+v follower %+v", c.nodes[1].Status(), c.nodes[2].Status())
+	}
+}

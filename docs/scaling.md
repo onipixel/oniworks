@@ -100,10 +100,11 @@ Limits to respect:
   reservation carries a token, so a worker that overran its timeout gets
   `memory.ErrReservationLost` from `Ack` instead of clearing the next
   worker's reservation. Idle polling stays local; only a `Pop` that sees a
-  ready job pays for a consensus round. Limit: the backlog lives in the
-  coordination snapshot, and snapshots above 8 MiB can't be sent to a
-  lagging node yet (roughly 16k queued jobs of 500 bytes); keep backlogs
-  below that until snapshot chunking lands.
+  ready job pays for a consensus round. Limits: one job (or coordinated
+  value) can be at most 4 MiB (`memory.ErrTooLarge`; store big blobs
+  elsewhere and queue a reference), and the whole backlog lives in memory on
+  every node and in the coordination snapshot, which a lagging node receives
+  in 4 MiB chunks up to 1 GiB.
 - After the leader dies, a call that was forwarded to it waits out its context
   deadline before the caller can retry on the new leader; keep lease TTLs
   comfortably above your call timeouts.

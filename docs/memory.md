@@ -126,7 +126,8 @@ In a cluster these need a majority of nodes and return `memory.ErrNoQuorum`
 otherwise. A store syncing without node IDs (or through Redis) returns
 `memory.ErrNotClustered`: a node-local lock there would protect nothing.
 Values must be gob-encodable (strings, numbers, bools, `time.Time`, slices and
-maps of those, or types you `gob.Register`).
+maps of those, or types you `gob.Register`) and at most 4 MiB encoded
+(`memory.ErrTooLarge`): every command crosses the network in one message.
 
 ## Snapshot & Restore
 

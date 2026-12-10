@@ -50,6 +50,7 @@ type Raft struct {
 	electionTick     int
 	heartbeatTick    int
 	maxMsgEntries    int
+	maxMsgBytes      int
 	cfg              Config
 
 	votes map[uint64]bool
@@ -94,10 +95,14 @@ func New(cfg Config, st State) *Raft {
 		electionTick:  cfg.ElectionTick,
 		heartbeatTick: cfg.HeartbeatTick,
 		maxMsgEntries: cfg.MaxMsgEntries,
+		maxMsgBytes:   cfg.MaxMsgBytes,
 		cfg:           cfg,
 	}
 	if r.maxMsgEntries <= 0 {
 		r.maxMsgEntries = 64
+	}
+	if r.maxMsgBytes <= 0 {
+		r.maxMsgBytes = 1 << 20
 	}
 	r.stable = r.lastIndex()
 	// The state machine restarts from the snapshot; committed entries after it
@@ -486,6 +491,15 @@ func (r *Raft) sendAppend(to uint64, readCtx []byte) {
 		return
 	}
 	hi := min(r.lastIndex(), prev+uint64(r.maxMsgEntries))
+	// Trim to the byte budget, keeping at least one entry.
+	size := 0
+	for i := prev + 1; i <= hi; i++ {
+		size += len(r.slice(i, i)[0].Data)
+		if size > r.maxMsgBytes && i > prev+1 {
+			hi = i - 1
+			break
+		}
+	}
 	r.send(Message{
 		Type: MsgApp, To: to, Term: r.term,
 		Index: prev, LogTerm: prevTerm,

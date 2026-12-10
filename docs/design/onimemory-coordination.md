@@ -7,8 +7,12 @@ fragile); `CDelete` was added; a store syncing without node IDs returns
 `ErrNotClustered`; a renew keeps the fencing token but re-arms the TTL with a
 new "armed" index, and expire commands carry the arming they end, so an
 expiry proposed just before a renew can't free the renewed lease; CAS never
-overwrites a held lock. Remaining: chunked `MsgSnap` (snapshots above 8 MiB),
-the step-5 chaos test on real processes. · Step 3 of the "Oni Memory replaces Redis" plan ·
+overwrites a held lock. Added later: an Oni Memory queue driver on the same
+log; append batches bounded by bytes (1 MiB) as well as count; commands
+capped at 4 MiB (`ErrTooLarge`); snapshot messages over 4 MiB sent in chunks
+(reassembled up to 1 GiB). Remaining: the step-5 chaos test on real processes.
+
+Step 3 of the "Oni Memory replaces Redis" plan ·
 Depends on: gossip transport, cluster counters, catch-up (all on `main`).
 
 ## 1. Goal

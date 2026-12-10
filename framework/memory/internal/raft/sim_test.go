@@ -115,7 +115,12 @@ func newSim(t *testing.T, seed int64, size int) *sim {
 }
 
 func (s *sim) cfg(id uint64) Config {
-	return Config{ID: id, Peers: s.ids, ElectionTick: 10, HeartbeatTick: 1, MaxMsgEntries: 8,
+	// A tiny byte budget (some seeds) exercises size-trimmed batches.
+	maxBytes := 0
+	if s.seed%3 == 0 {
+		maxBytes = 24
+	}
+	return Config{ID: id, Peers: s.ids, ElectionTick: 10, HeartbeatTick: 1, MaxMsgEntries: 8, MaxMsgBytes: maxBytes,
 		Rand: rand.New(rand.NewSource(s.rng.Int63()))}
 }
 

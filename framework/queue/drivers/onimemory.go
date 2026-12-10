@@ -26,9 +26,10 @@ import (
 // memory only). Idle polling is cheap: Pop goes through consensus only when
 // the local state shows a job ready.
 //
-// shortcut: the backlog lives in the coordination snapshot, which can't be
-// sent to a lagging node above 8 MiB (about 16k jobs of 500 bytes); chunk
-// snapshot messages before running bigger backlogs.
+// A payload is limited to memory.MaxCommandBytes (4 MiB): Push returns
+// memory.ErrTooLarge beyond it. The backlog is held in memory on every node
+// and travels to a lagging node in the coordination snapshot (in chunks, up
+// to 1 GiB).
 type OniMemory struct {
 	mem *memory.Store
 

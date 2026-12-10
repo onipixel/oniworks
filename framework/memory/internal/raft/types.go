@@ -132,6 +132,10 @@ type Config struct {
 
 	// MaxMsgEntries caps entries per MsgApp (default 64).
 	MaxMsgEntries int
+	// MaxMsgBytes caps the entry data per MsgApp (default 1 MiB); a single
+	// larger entry still goes alone. The transport has a frame limit, so a
+	// count-only batch of big entries could never be delivered.
+	MaxMsgBytes int
 
 	Rand *rand.Rand // election jitter; seeded for deterministic tests
 }
