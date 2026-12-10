@@ -4,10 +4,7 @@ OniWorks is a batteries-included Go web framework, inspired by Laravel, that thi
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="modernreadme-assets/wave-dark.svg"><img src="modernreadme-assets/wave-light.svg" alt=""></picture>
 
-<img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go" alt="Go 1.25+">
-<img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="MIT License">
-<img src="https://img.shields.io/badge/version-v1.0.0-blue?style=flat" alt="v1.0.0">
-<img src="https://img.shields.io/badge/PostgreSQL-primary-336791?style=flat&logo=postgresql" alt="PostgreSQL">
+![Go 1.25+](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go) ![MIT License](https://img.shields.io/badge/license-MIT-green?style=flat) ![v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue?style=flat) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-primary-336791?style=flat&logo=postgresql)
 
 It provides a full MVC stack, a type-safe query builder, authentication, WebSockets, a distributed in-memory store, queues, a scheduler, and a Vite+TypeScript frontend layer — all with a single import.
 
