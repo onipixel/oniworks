@@ -196,8 +196,29 @@ func (c *Conn) readLoop() {
 	}
 }
 
+// coalesceLimit bounds how many bytes of queued frames writeLoop joins into
+// one write.
+const coalesceLimit = 32 << 10
+
+// appendTextFrame appends payload to dst as one unfragmented WebSocket text
+// frame, as a server sends it (RFC 6455 section 5.2: FIN + opcode 1, no mask).
+func appendTextFrame(dst, payload []byte) []byte {
+	dst = append(dst, 0x81)
+	switch n := len(payload); {
+	case n < 126:
+		dst = append(dst, byte(n))
+	case n <= 0xFFFF:
+		dst = append(dst, 126, byte(n>>8), byte(n))
+	default:
+		dst = append(dst, 127, byte(n>>56), byte(n>>48), byte(n>>40), byte(n>>32),
+			byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+	}
+	return append(dst, payload...)
+}
+
 // writeLoop flushes the send queue to the WebSocket.
 func (c *Conn) writeLoop() {
+	var batch []byte
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
 		ticker.Stop()
@@ -218,8 +239,38 @@ func (c *Conn) writeLoop() {
 				_ = c.ws.WriteMessage(websocket.CloseMessage, []byte{})
 				return
 			}
-			if err := c.ws.WriteMessage(websocket.TextMessage, msg); err != nil {
+			if len(c.send) == 0 || len(msg) > coalesceLimit {
+				// Nothing else is queued (the usual case), or the frame is
+				// large: write it as it is.
+				if err := c.ws.WriteMessage(websocket.TextMessage, msg); err != nil {
+					return
+				}
+				continue
+			}
+			// Under load several frames are queued. Send them in one write:
+			// a busy connection then costs one system call per batch on each
+			// side instead of one per event. Nothing waits for a batch to
+			// fill, so an idle connection is not delayed. Each frame stays
+			// whole: writes to the connection are serialized, including the
+			// library's own pong and close frames.
+			batch = appendTextFrame(batch[:0], msg)
+		drain:
+			for len(batch) < coalesceLimit {
+				select {
+				case next, ok := <-c.send:
+					if !ok {
+						break drain // closed: the next loop pass sends the close frame
+					}
+					batch = appendTextFrame(batch, next)
+				default:
+					break drain
+				}
+			}
+			if _, err := c.ws.NetConn().Write(batch); err != nil {
 				return
+			}
+			if cap(batch) > 4*coalesceLimit {
+				batch = nil // a large frame passed through: don't keep its buffer
 			}
 
 		case <-ticker.C:
