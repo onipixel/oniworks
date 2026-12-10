@@ -45,7 +45,7 @@ jobs:
         run: go test -race ./framework/... ./stubs/... ./cmd/...
 
       - name: PostgreSQL integration tests
-        run: go test ./framework/database/ ./framework/migrations/ -run 'Integration|MigrateBatch' -v
+        run: go test ./framework/database/ ./framework/migrations/ ./framework/admin/ -run 'Integration|MigrateBatch' -v
 
       - name: Performance regression gate
         env:

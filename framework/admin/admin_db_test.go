@@ -37,8 +37,7 @@ func TestRegisterDerivesColumnsFromDBTags(t *testing.T) {
 // List and edit must use row-scanning queries (not single-column Scan) and
 // honor soft deletes. The dead DB logs the SQL before failing; a load failure
 // is a 500, not a misleading 404.
-// shortcut: no in-process driver is reachable from this package, so the
-// successful scan path is covered only in the database package's map tests.
+// The successful path against a real database is TestIntegrationAdminReadPaths.
 func TestListAndEditQueriesSoftDeleteScoped(t *testing.T) {
 	p, logBuf := newDeadDBPanel(t)
 	p.Register(&Resource{Name: "Post", Model: &adminPost{}})
