@@ -53,6 +53,8 @@ type simNode struct {
 	id     uint64
 	r      *Raft
 	st     simStorage
+	wal    *WAL   // non-nil when the simulation runs on disk
+	dir    string // its WAL directory
 	up     bool
 	sm     []Entry // applied entries, in order (the state machine)
 	smLast uint64
@@ -86,6 +88,7 @@ type sim struct {
 	// committed, and committed entries must be identical everywhere.
 	committed map[uint64]Entry
 	proposals int
+	disk      bool // persist through the real WAL instead of simStorage
 }
 
 func newSim(t *testing.T, seed int64, size int) *sim {
@@ -113,6 +116,16 @@ func (s *sim) cfg(id uint64) Config {
 // start boots (or reboots) a node from its persisted state; the state machine
 // restarts from the snapshot, as a real one would.
 func (s *sim) start(n *simNode) {
+	if s.disk {
+		if n.wal != nil {
+			_ = n.wal.Close()
+		}
+		w, st, err := OpenWAL(n.dir)
+		if err != nil {
+			s.fail("node %d: reopen WAL: %v", n.id, err)
+		}
+		n.wal, n.st = w, simStorage{hs: st.HardState, snap: st.Snapshot, entries: st.Entries}
+	}
 	n.r = New(s.cfg(n.id), n.st.state())
 	n.up = true
 	n.seen = n.r.snap.Index
@@ -162,14 +175,14 @@ func (s *sim) step(chaos bool) {
 	}
 
 	if id, ok := s.doomed[s.now]; ok && chaos {
-		s.nodes[id].up = false
+		s.crash(s.nodes[id])
 		delete(s.doomed, s.now)
 	}
 	if chaos {
 		// Crash before Ready: whatever the node changed in memory this tick
 		// (votes, appended entries) is lost, the case persistence must cover.
 		if n := s.pick(); n.up && s.chance(0.004) {
-			n.up = false
+			s.crash(n)
 		}
 		if n := s.pick(); !n.up && s.chance(0.02) {
 			s.start(n)
@@ -188,7 +201,7 @@ func (s *sim) step(chaos bool) {
 		if l := s.leader(); l != nil {
 			switch {
 			case s.chance(s.churn):
-				l.up = false
+				s.crash(l)
 			case s.chance(s.churn):
 				clear(s.group)
 				s.group[l.id] = 1 // isolate it
@@ -209,6 +222,20 @@ func (s *sim) step(chaos bool) {
 		}
 	}
 	s.checkSafety()
+}
+
+// crash stops a node. On disk, it sometimes leaves a torn write behind: the
+// start of a batch that was being written when the process died.
+func (s *sim) crash(n *simNode) {
+	if !n.up {
+		return // already dead: a dead process writes nothing more
+	}
+	n.up = false
+	if n.wal == nil || !s.chance(0.5) {
+		return
+	}
+	junk := appendRecord(nil, appendEntryRecord(nil, Entry{Term: 99, Index: 1 << 40, Data: []byte("torn")}))
+	_, _ = n.wal.f.Write(junk[:1+s.rng.Intn(len(junk)-1)])
 }
 
 // leader returns an up node that believes it leads (the highest term wins).
@@ -249,7 +276,12 @@ func (s *sim) deliver() {
 func (s *sim) ready(n *simNode) {
 	for n.r.HasReady() {
 		rd := n.r.Ready()
-		n.st.save(rd)                   // 1. persist
+		n.st.save(rd) // 1. persist
+		if n.wal != nil {
+			if err := n.wal.Save(rd); err != nil {
+				s.fail("node %d: WAL save: %v", n.id, err)
+			}
+		}
 		for _, m := range rd.Messages { // 2. send
 			s.net = append(s.net, inflight{m: m, at: s.now + 1 + s.rng.Intn(s.maxLag+1)})
 		}
@@ -297,6 +329,11 @@ func (s *sim) compact(n *simNode) {
 		}
 	}
 	n.st.entries = kept
+	if n.wal != nil {
+		if err := n.wal.Compact(n.r.snap); err != nil {
+			s.fail("node %d: WAL compact: %v", n.id, err)
+		}
+	}
 }
 
 // ─────────────────────────── invariants ────────────────────────────
@@ -423,7 +460,9 @@ func (s *sim) heal() {
 }
 
 // runSeed runs one seeded simulation and returns its failure, if any.
-func runSeed(t *testing.T, seed int64) (err error) {
+func runSeed(t *testing.T, seed int64) error { return runSeedOn(t, seed, false, 1500) }
+
+func runSeedOn(t *testing.T, seed int64, disk bool, ticks int) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			f, ok := r.(simFailure)
@@ -438,11 +477,26 @@ func runSeed(t *testing.T, seed int64) (err error) {
 		size = 5
 	}
 	s := newSim(t, seed, size)
+	if disk {
+		s.disk = true
+		for _, id := range s.ids {
+			n := s.nodes[id]
+			n.dir = t.TempDir()
+			s.start(n) // reboot onto an empty WAL
+		}
+		defer func() {
+			for _, id := range s.ids {
+				if w := s.nodes[id].wal; w != nil {
+					_ = w.Close()
+				}
+			}
+		}()
+	}
 	s.drop = s.rng.Float64() * 0.2
 	s.dup = s.rng.Float64() * 0.1
 	s.maxLag = s.rng.Intn(7)
 	s.churn = s.rng.Float64() * 0.05
-	for range 1500 {
+	for range ticks {
 		s.step(true)
 	}
 	s.heal()
@@ -480,5 +534,31 @@ func TestSimulation(t *testing.T) {
 	}
 	if failed > 0 {
 		t.Fatalf("%d of %d seeds failed", failed, seeds)
+	}
+}
+
+// TestSimulationOnDisk runs the simulator with every node persisting through
+// the real WAL: crashes close the files (sometimes mid-write), and restarts
+// recover from them. Safety and liveness must hold exactly as in memory.
+func TestSimulationOnDisk(t *testing.T) {
+	fsyncOff = true
+	defer func() { fsyncOff = false }()
+	seeds := 60
+	if testing.Short() {
+		seeds = 10
+	}
+	if v := os.Getenv("ONIWORKS_RAFT_DISK_SEEDS"); v != "" {
+		seeds, _ = strconv.Atoi(v)
+	}
+	failed := 0
+	for seed := int64(1); seed <= int64(seeds); seed++ {
+		if err := runSeedOn(t, seed, true, 800); err != nil {
+			if failed++; failed <= 3 {
+				t.Error(err)
+			}
+		}
+	}
+	if failed > 0 {
+		t.Fatalf("%d of %d disk seeds failed", failed, seeds)
 	}
 }
