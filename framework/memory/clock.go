@@ -52,12 +52,25 @@ func (vc *VectorClock) Merge(received ClockValue) {
 			vc.clocks[node] = t
 		}
 	}
-	// Advance our own clock if received is ahead
-	if received.Vector[vc.nodeID] > vc.clocks[vc.nodeID] {
+	// Advance our own counter if received is ahead (our writes from before a
+	// restart). Compare with localTS: the loop above already raised
+	// clocks[nodeID], so comparing with that never fired and Tick kept issuing
+	// clocks below our own earlier writes, which peers rejected as stale.
+	if received.Vector[vc.nodeID] > vc.localTS {
 		atomic.StoreUint64(&vc.localTS, received.Vector[vc.nodeID])
-		vc.clocks[vc.nodeID] = received.Vector[vc.nodeID]
 	}
 }
+
+// state returns a copy of the clock for persistence.
+func (vc *VectorClock) state() map[string]uint64 {
+	vc.mu.RLock()
+	defer vc.mu.RUnlock()
+	return vc.snapshot()
+}
+
+// restore merges a persisted clock back in, so a restarted node keeps ticking
+// past the writes it made before (peers would otherwise reject them as stale).
+func (vc *VectorClock) restore(saved map[string]uint64) { vc.Merge(ClockValue{Vector: saved}) }
 
 func (vc *VectorClock) snapshot() map[string]uint64 {
 	snap := make(map[string]uint64, len(vc.clocks))

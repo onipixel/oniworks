@@ -78,7 +78,7 @@ func TestStaleRemoteDeleteDoesNotKillNewerSet(t *testing.T) {
 	s.applyRemoteSet("k", "v1", time.Time{}, old)
 	s.Set("k", "v2", 0) // local write, causally after (merged remote clock)
 
-	s.applyRemoteDelete("k", old) // stale delete arrives late
+	s.applyRemoteDelete("k", old, time.Time{}) // stale delete arrives late
 
 	v, ok := s.Get("k")
 	if !ok || v != "v2" {
@@ -93,7 +93,7 @@ func TestRemoteDeleteAppliesAndLeavesTombstone(t *testing.T) {
 
 	s.Set("k", "v1", 0) // local {local:1}
 	del := ClockValue{NodeID: "remote", TS: 1, Vector: map[string]uint64{"local": 1, "remote": 1}}
-	s.applyRemoteDelete("k", del)
+	s.applyRemoteDelete("k", del, time.Time{})
 
 	if _, ok := s.Get("k"); ok {
 		t.Fatal("newer remote delete should remove the key")
@@ -114,7 +114,7 @@ func TestRemoteDeleteAppliesAndLeavesTombstone(t *testing.T) {
 func TestUnclockedRemoteDeleteAppliesUnconditionally(t *testing.T) {
 	s := newTombstoneTestStore(t)
 	s.Set("k", "v", 0)
-	s.applyRemoteDelete("k", ClockValue{})
+	s.applyRemoteDelete("k", ClockValue{}, time.Time{})
 	if _, ok := s.Get("k"); ok {
 		t.Fatal("unclocked delete should apply unconditionally")
 	}

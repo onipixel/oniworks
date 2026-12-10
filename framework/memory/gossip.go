@@ -33,14 +33,19 @@ const gossipWriteTimeout = 5 * time.Second
 // rather than letting the backlog grow without bound.
 const peerQueueSize = 1024
 
+// catchUpBatch is how many state items one catch-up frame carries.
+const catchUpBatch = 256
+
 // gossipMsg is the wire format for peer-to-peer sync messages.
 type gossipMsg struct {
-	Type      string     // "set", "delete", "publish"
-	Key       string     // for set/delete
-	Value     any        // for set/publish
-	ExpiresAt time.Time  // for set
-	Clock     ClockValue // for set
-	Topic     string     // for publish
+	Type      string      // "set", "delete", "publish", "counter", "batch"
+	Key       string      // for set/delete/counter
+	Value     any         // for set/publish
+	ExpiresAt time.Time   // for set/counter; for a catch-up delete, the tombstone's GC time
+	Clock     ClockValue  // for set/delete; the epoch for counter
+	Topic     string      // for publish
+	Counter   *counter    // for counter
+	Items     []gossipMsg // for batch: catch-up state items
 }
 
 // gossipTransport manages TCP connections to peer nodes and broadcasts
@@ -74,14 +79,19 @@ type peerConn struct {
 	done      chan struct{} // closed when the peer is dropped
 	closeOnce sync.Once
 	logger    *slog.Logger
+	// catchUp, if set, is streamed before any queued delta: this node's full
+	// state, so a peer that was down or disconnected converges. Deltas queued
+	// meanwhile follow it; both merge idempotently, so order doesn't matter.
+	catchUp []gossipMsg
 }
 
-func newPeerConn(conn net.Conn, logger *slog.Logger) *peerConn {
+func newPeerConn(conn net.Conn, logger *slog.Logger, catchUp []gossipMsg) *peerConn {
 	p := &peerConn{
-		conn:   conn,
-		out:    make(chan gossipMsg, peerQueueSize),
-		done:   make(chan struct{}),
-		logger: logger,
+		conn:    conn,
+		out:     make(chan gossipMsg, peerQueueSize),
+		done:    make(chan struct{}),
+		logger:  logger,
+		catchUp: catchUp,
 	}
 	go p.writeLoop()
 	return p
@@ -110,29 +120,54 @@ func (p *peerConn) enqueue(msg gossipMsg) bool {
 // writeLoop is the single writer goroutine for this peer. It gob-encodes and
 // frames each queued message in order, under a write deadline.
 func (p *peerConn) writeLoop() {
+	for i := 0; i < len(p.catchUp); i += catchUpBatch {
+		batch := p.catchUp[i:min(i+catchUpBatch, len(p.catchUp))]
+		if !p.write(gossipMsg{Type: "batch", Items: batch}) {
+			return
+		}
+	}
+	p.catchUp = nil
 	for {
 		select {
 		case <-p.done:
 			return
 		case msg := <-p.out:
-			var buf bytes.Buffer
-			if err := gob.NewEncoder(&buf).Encode(msg); err != nil {
-				p.logger.Warn("gossip: encode error", "error", err)
-				continue
-			}
-			if buf.Len() > maxGossipMsgBytes {
-				p.logger.Warn("gossip: message too large, skipping", "bytes", buf.Len())
-				continue
-			}
-			_ = p.conn.SetWriteDeadline(time.Now().Add(gossipWriteTimeout))
-			if err := writeMsgFrame(p.conn, buf.Bytes()); err != nil {
-				p.logger.Warn("gossip: write failed, dropping peer",
-					"remote", p.conn.RemoteAddr(), "error", err)
-				p.close()
+			if !p.write(msg) {
 				return
 			}
 		}
 	}
+}
+
+// write encodes and frames msg under a write deadline. It reports false when
+// the peer was dropped. An oversized batch is retried item by item, so one big
+// value never blocks the rest of a catch-up.
+func (p *peerConn) write(msg gossipMsg) bool {
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(msg); err != nil {
+		p.logger.Warn("gossip: encode error", "error", err)
+		return true
+	}
+	if buf.Len() > maxGossipMsgBytes {
+		if msg.Type == "batch" && len(msg.Items) > 1 {
+			for _, it := range msg.Items {
+				if !p.write(it) {
+					return false
+				}
+			}
+			return true
+		}
+		p.logger.Warn("gossip: message too large, skipping", "bytes", buf.Len())
+		return true
+	}
+	_ = p.conn.SetWriteDeadline(time.Now().Add(gossipWriteTimeout))
+	if err := writeMsgFrame(p.conn, buf.Bytes()); err != nil {
+		p.logger.Warn("gossip: write failed, dropping peer",
+			"remote", p.conn.RemoteAddr(), "error", err)
+		p.close()
+		return false
+	}
+	return true
 }
 
 // close drops the peer: stops the writer goroutine and closes the connection
@@ -365,7 +400,7 @@ func (g *gossipTransport) maintainConn(addr string) {
 			continue
 		}
 
-		pc := newPeerConn(conn, g.logger)
+		pc := newPeerConn(conn, g.logger, g.store.catchUpState())
 		g.mu.Lock()
 		g.conns[addr] = pc
 		g.mu.Unlock()
@@ -429,9 +464,17 @@ func (g *gossipTransport) applyMsg(msg gossipMsg) {
 	case "set":
 		g.store.applyRemoteSet(msg.Key, msg.Value, msg.ExpiresAt, msg.Clock)
 	case "delete":
-		g.store.applyRemoteDelete(msg.Key, msg.Clock)
+		g.store.applyRemoteDelete(msg.Key, msg.Clock, msg.ExpiresAt)
 	case "publish":
 		g.store.applyRemotePublish(msg.Topic, msg.Value)
+	case "counter":
+		g.store.applyRemoteCounter(msg.Key, msg.Clock, msg.ExpiresAt, msg.Counter)
+	case "batch":
+		for _, it := range msg.Items {
+			if it.Type != "batch" { // no nesting: bounds work per frame
+				g.applyMsg(it)
+			}
+		}
 	}
 }
 
@@ -459,6 +502,10 @@ func (g *gossipTransport) broadcastSet(key string, e *entry) {
 		ExpiresAt: e.ExpiresAt,
 		Clock:     e.Clock,
 	})
+}
+
+func (g *gossipTransport) broadcastCounter(key string, e *entry) {
+	g.broadcast(gossipMsg{Type: "counter", Key: key, ExpiresAt: e.ExpiresAt, Clock: e.Clock, Counter: e.Counter})
 }
 
 func (g *gossipTransport) broadcastDelete(key string, clock ClockValue) {

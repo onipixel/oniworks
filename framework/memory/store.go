@@ -58,19 +58,40 @@ type Options struct {
 type entry struct {
 	Value     any
 	ExpiresAt time.Time // zero means no expiry
-	Clock     ClockValue
+	// Clock is the write's clock. For a counter it is the epoch: the clock of
+	// the Set or Delete the counter started from (zero for a never-written
+	// key). Increments don't tick it; they merge through Counter instead.
+	Clock   ClockValue
+	Counter *counter // non-nil for keys written by Incr/Decr
 }
 
 // defaultTombstoneTTL is how long delete tombstones are retained before the
-// eviction tick garbage-collects them. It only needs to exceed the plausible
-// reordering window of the sync transport (seconds), so minutes is generous.
-const defaultTombstoneTTL = 10 * time.Minute
+// eviction tick garbage-collects them. Peers push their full state on every
+// reconnect, so a tombstone must outlive any disconnect it should survive: a
+// peer cut off for longer could re-push a key deleted meanwhile. Tombstones of
+// keys that had a TTL are dropped once that TTL passes (resurrecting an
+// expired key is harmless), so only keys without a TTL pay for the full day.
+const defaultTombstoneTTL = 24 * time.Hour
 
 // tombstone records a delete with its clock so late-arriving, causally older
 // sets cannot resurrect the key (and so a stale delete cannot kill a newer set).
 type tombstone struct {
-	clock     ClockValue
-	deletedAt time.Time
+	clock ClockValue
+	until time.Time // when the eviction tick may drop it
+}
+
+// newTombstone records a delete at clock of old (nil if absent locally). until,
+// if set, is the GC time the deleting node chose: catch-up carries it so
+// peers re-pushing a tombstone never extend its life.
+func (s *Store) newTombstone(clock ClockValue, old *entry, until time.Time) tombstone {
+	t := tombstone{clock: clock, until: time.Now().Add(s.tombstoneTTL)}
+	if old != nil && !old.ExpiresAt.IsZero() && old.ExpiresAt.Before(t.until) {
+		t.until = old.ExpiresAt
+	}
+	if !until.IsZero() && until.Before(t.until) {
+		t.until = until
+	}
+	return t
 }
 
 func (e *entry) expired() bool {
@@ -248,8 +269,8 @@ func (s *Store) Has(key string) bool {
 func (s *Store) Delete(key string) {
 	s.mu.Lock()
 	cv := s.clock.Tick() // under s.mu, same reason as Set
+	s.tombs[key] = s.newTombstone(cv, s.data[key], time.Time{})
 	delete(s.data, key)
-	s.tombs[key] = tombstone{clock: cv, deletedAt: time.Now()}
 	s.mu.Unlock()
 	s.syncDelete(key, cv)
 }
@@ -266,12 +287,21 @@ func (s *Store) Expire(key string, ttl time.Duration) bool {
 	// Store a fresh copy rather than mutating: Get reads entries outside the
 	// lock, and peers only accept the new TTL with a newer clock.
 	e := &entry{Value: old.Value, Clock: s.clock.Tick()}
+	if old.Counter != nil {
+		// A counter keeps its epoch (a new clock would make peers treat this
+		// as a reset and drop increments they hold); the TTL merges instead.
+		e.Clock, e.Counter = old.Clock, old.Counter
+	}
 	if ttl > 0 {
 		e.ExpiresAt = time.Now().Add(ttl)
 	}
 	s.data[key] = e
 	s.mu.Unlock()
-	s.syncSet(key, e)
+	if e.Counter != nil {
+		s.syncCounter(key, e)
+	} else {
+		s.syncSet(key, e)
+	}
 	return true
 }
 
@@ -283,27 +313,41 @@ func (s *Store) Incr(key string) int64 {
 	return s.IncrBy(key, 1)
 }
 
-// IncrBy atomically increments a counter key by n. Returns the new value.
+// IncrBy atomically increments a counter key by n and returns the new value.
+//
+// Counters are cluster-wide: concurrent increments on different nodes add up
+// (see counter). An existing TTL is kept. A Set or Delete of the key resets
+// the counter; when a reset and increments race across nodes, the reset wins.
 func (s *Store) IncrBy(key string, n int64) int64 {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	var current int64
-	if e, ok := s.data[key]; ok && !e.expired() {
-		switch v := e.Value.(type) {
-		case int64:
-			current = v
-		case int:
-			current = int64(v)
-		case float64:
-			current = int64(v)
+	var e *entry
+	switch old, ok := s.data[key]; {
+	case ok && !old.expired() && old.Counter != nil:
+		e = &entry{Clock: old.Clock, ExpiresAt: old.ExpiresAt, Counter: old.Counter.add(s.nodeID, n)}
+	case ok && !old.expired():
+		// A plain value becomes the base; its clock is the epoch, so every node
+		// converting the same Set builds on the same base.
+		e = &entry{Clock: old.Clock, ExpiresAt: old.ExpiresAt, Counter: (&counter{Base: toInt64(old.Value)}).add(s.nodeID, n)}
+	default:
+		// A fresh key: after a delete the epoch is the delete's clock (peers
+		// holding that tombstone accept it), otherwise the zero clock, which
+		// every node shares so concurrent first increments merge.
+		// shortcut: a counter that expires and is re-created reuses the zero
+		// epoch, so a node whose clock lags past the expiry can merge old
+		// counts into the new one; use window-scoped keys (e.g. "rl:ip:<minute>")
+		// for rate limits, or add an incarnation number if this bites.
+		var epoch ClockValue
+		if t, ok := s.tombs[key]; ok {
+			epoch = t.clock
 		}
+		e = &entry{Clock: epoch, Counter: (&counter{}).add(s.nodeID, n)}
 	}
-	next := current + n
-	cv := s.clock.Tick()
-	s.data[key] = &entry{Value: next, Clock: cv}
-	delete(s.tombs, key) // local write supersedes any prior delete
-	return next
+	e.Value = e.Counter.value()
+	s.data[key] = e
+	delete(s.tombs, key) // the counter's epoch already supersedes the delete
+	s.mu.Unlock()
+	s.syncCounter(key, e)
+	return e.Value.(int64)
 }
 
 // Decr atomically decrements a counter key by 1.
@@ -457,7 +501,7 @@ func (s *Store) evict() {
 	}
 	// GC delete tombstones once they outlive the reordering window.
 	for k, t := range s.tombs {
-		if now.Sub(t.deletedAt) > s.tombstoneTTL {
+		if now.After(t.until) {
 			delete(s.tombs, k)
 		}
 	}
@@ -494,8 +538,9 @@ func (s *Store) applyRemoteSet(key string, value any, expiresAt time.Time, clock
 		delete(s.tombs, key)
 	}
 	existing, ok := s.data[key]
-	// Last-write-wins: only apply if received clock is newer.
-	applied := !ok || !existing.Clock.After(clock)
+	// Last-write-wins: only apply if received clock is newer. A re-delivered
+	// Set that a local counter was built on (same clock) must not undo it.
+	applied := !ok || (!existing.Clock.After(clock) && !(existing.Counter != nil && sameClock(existing.Clock, clock)))
 	if applied {
 		s.data[key] = &entry{Value: value, ExpiresAt: expiresAt, Clock: clock}
 	}
@@ -512,7 +557,7 @@ func (s *Store) applyRemoteSet(key string, value any, expiresAt time.Time, clock
 // clock to resolve conflicts: a delete that lost to a newer local set is
 // ignored, and a winning delete leaves a tombstone so a reordered older set
 // arriving later cannot resurrect the key.
-func (s *Store) applyRemoteDelete(key string, clock ClockValue) {
+func (s *Store) applyRemoteDelete(key string, clock ClockValue, until time.Time) {
 	if len(clock.Vector) == 0 {
 		// Unclocked delete (older peer / legacy wire format): apply
 		// unconditionally, preserving the previous behavior.
@@ -524,19 +569,91 @@ func (s *Store) applyRemoteDelete(key string, clock ClockValue) {
 	s.clock.Merge(clock)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if existing, ok := s.data[key]; ok && existing.Clock.After(clock) {
+	existing, ok := s.data[key]
+	if ok && existing.Clock.After(clock) {
 		// The local value is newer than the delete — the delete lost.
 		return
 	}
 	delete(s.data, key)
 	if t, ok := s.tombs[key]; !ok || clock.After(t.clock) {
-		s.tombs[key] = tombstone{clock: clock, deletedAt: time.Now()}
+		s.tombs[key] = s.newTombstone(clock, existing, until)
 	}
 }
 
 // applyRemotePublish delivers a pub/sub message from a peer to local subscribers.
 func (s *Store) applyRemotePublish(topic string, payload any) {
 	s.pubsub.publish(topic, payload)
+}
+
+// applyRemoteCounter merges a peer's counter state for key. Copies with the
+// same epoch merge slot-by-slot; otherwise the newer epoch (a later reset)
+// replaces the older one, exactly like last-write-wins for plain values.
+func (s *Store) applyRemoteCounter(key string, epoch ClockValue, expiresAt time.Time, c *counter) {
+	if c == nil || (!expiresAt.IsZero() && time.Now().After(expiresAt)) {
+		return // nothing to merge, or a dead incarnation
+	}
+	s.clock.Merge(epoch)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t, ok := s.tombs[key]; ok {
+		if t.clock.After(epoch) {
+			return // deleted after this counter started
+		}
+		delete(s.tombs, key)
+	}
+	var e *entry
+	switch old, ok := s.data[key]; {
+	case !ok || old.expired():
+		e = &entry{Clock: epoch, ExpiresAt: expiresAt, Counter: c}
+	case sameClock(old.Clock, epoch):
+		merged := c
+		if old.Counter != nil {
+			merged = old.Counter.merge(c)
+		} // else: the local plain value is this counter's base Set
+		e = &entry{Clock: epoch, ExpiresAt: laterExpiry(old.ExpiresAt, expiresAt), Counter: merged}
+	case epoch.After(old.Clock):
+		e = &entry{Clock: epoch, ExpiresAt: expiresAt, Counter: c}
+	default:
+		return // the local value is a newer reset
+	}
+	e.Value = e.Counter.value()
+	s.data[key] = e
+}
+
+// catchUpState returns this node's full state as gossip items: every live
+// entry and every tombstone. Entries are immutable, so this only copies
+// pointers under the read lock.
+//
+// shortcut: the full state is pushed on every (re)connect; switch to a
+// digest exchange (send only what the peer lacks) once state reaches the
+// hundreds of thousands of keys.
+func (s *Store) catchUpState() []gossipMsg {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	items := make([]gossipMsg, 0, len(s.data)+len(s.tombs))
+	for k, e := range s.data {
+		if e.expired() {
+			continue
+		}
+		if e.Counter != nil {
+			items = append(items, gossipMsg{Type: "counter", Key: k, ExpiresAt: e.ExpiresAt, Clock: e.Clock, Counter: e.Counter})
+		} else {
+			items = append(items, gossipMsg{Type: "set", Key: k, Value: e.Value, ExpiresAt: e.ExpiresAt, Clock: e.Clock})
+		}
+	}
+	for k, t := range s.tombs {
+		items = append(items, gossipMsg{Type: "delete", Key: k, Clock: t.clock, ExpiresAt: t.until})
+	}
+	return items
+}
+
+// syncCounter sends a counter's full state (it is small: one slot per node).
+func (s *Store) syncCounter(key string, e *entry) {
+	if s.gossip != nil {
+		s.gossip.broadcastCounter(key, e)
+	} else if s.redis != nil {
+		s.redis.broadcastCounter(key, e)
+	}
 }
 
 // syncSet sends a set delta to all peers.
@@ -568,14 +685,21 @@ func (s *Store) syncPublish(topic string, payload any) {
 
 // ─────────────────────────── snapshot ─────────────────────────────
 
-// snapshotData is the serialized form of the in-memory store.
+// snapshotData is the serialized form of the in-memory store. Clocks and
+// counter state are kept so a restarted cluster node's new writes still win
+// over its old ones on peers, and a reloaded counter merges instead of being
+// counted twice. Older snapshots (without them) still load.
 type snapshotData struct {
 	Entries map[string]snapshotEntry
+	Clock   map[string]uint64 // this node's vector clock
+	SavedAt time.Time
 }
 
 type snapshotEntry struct {
 	Value     any
 	ExpiresAt time.Time
+	Clock     ClockValue
+	Counter   *counter
 }
 
 func init() {
@@ -599,13 +723,13 @@ func (s *Store) saveSnapshot() error {
 	defer f.Close()
 
 	s.mu.RLock()
-	snap := snapshotData{Entries: make(map[string]snapshotEntry, len(s.data))}
 	now := time.Now()
+	snap := snapshotData{Entries: make(map[string]snapshotEntry, len(s.data)), Clock: s.clock.state(), SavedAt: now}
 	for k, e := range s.data {
 		if !e.ExpiresAt.IsZero() && now.After(e.ExpiresAt) {
 			continue
 		}
-		snap.Entries[k] = snapshotEntry{Value: e.Value, ExpiresAt: e.ExpiresAt}
+		snap.Entries[k] = snapshotEntry{Value: e.Value, ExpiresAt: e.ExpiresAt, Clock: e.Clock, Counter: e.Counter}
 	}
 	s.mu.RUnlock()
 
@@ -624,13 +748,26 @@ func (s *Store) loadSnapshot() error {
 		return fmt.Errorf("memory: snapshot load: %w", err)
 	}
 
+	// A clustered node that was gone longer than tombstones live could
+	// re-push keys the cluster deleted meanwhile: start empty and catch up.
+	clustered := s.opts.BindAddr != "" || s.opts.RedisURL != ""
+	if clustered && !snap.SavedAt.IsZero() && time.Since(snap.SavedAt) > s.tombstoneTTL {
+		slog.Warn("memory: snapshot older than the tombstone window, not loading it; peers will catch this node up",
+			"saved_at", snap.SavedAt, "path", s.opts.SnapshotPath)
+		return nil
+	}
+	s.clock.restore(snap.Clock)
 	now := time.Now()
 	s.mu.Lock()
 	for k, se := range snap.Entries {
 		if !se.ExpiresAt.IsZero() && now.After(se.ExpiresAt) {
 			continue // skip expired entries
 		}
-		s.data[k] = &entry{Value: se.Value, ExpiresAt: se.ExpiresAt}
+		e := &entry{Value: se.Value, ExpiresAt: se.ExpiresAt, Clock: se.Clock, Counter: se.Counter}
+		if e.Counter != nil {
+			e.Value = e.Counter.value()
+		}
+		s.data[k] = e
 	}
 	s.mu.Unlock()
 	return nil

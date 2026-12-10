@@ -33,6 +33,8 @@ type redisDelta struct {
 	// Clock carries the sender's vector clock so remote sets keep their real
 	// clock for last-write-wins instead of an empty (always-losing) clock.
 	Clock *ClockValue `json:"c,omitempty"`
+	// Counter carries a counter's full state (type "counter").
+	Counter *counter `json:"ctr,omitempty"`
 }
 
 func newRedisSyncAdapter(store *Store, redisURL string) *redisSyncAdapter {
@@ -102,7 +104,15 @@ func (a *redisSyncAdapter) applyMsg(raw string) {
 		if delta.Clock != nil {
 			clock = *delta.Clock
 		}
-		a.store.applyRemoteDelete(delta.Key, clock)
+		a.store.applyRemoteDelete(delta.Key, clock, time.Time{})
+	case "counter":
+		if delta.Clock != nil {
+			var exp time.Time
+			if delta.ExpiresAt > 0 {
+				exp = time.Unix(0, delta.ExpiresAt)
+			}
+			a.store.applyRemoteCounter(delta.Key, *delta.Clock, exp, delta.Counter)
+		}
 	case "publish":
 		var value any
 		if err := json.Unmarshal(delta.Value, &value); err != nil {
@@ -137,6 +147,17 @@ func (a *redisSyncAdapter) broadcastSet(key string, e *entry) {
 		Origin:    a.store.nodeID,
 		Clock:     &clock,
 	})
+}
+
+// shortcut: Redis pub/sub has no per-peer link, so there is no catch-up on
+// reconnect for this transport; the built-in gossip transport has it.
+func (a *redisSyncAdapter) broadcastCounter(key string, e *entry) {
+	var exp int64
+	if !e.ExpiresAt.IsZero() {
+		exp = e.ExpiresAt.UnixNano()
+	}
+	clock := e.Clock
+	a.publish(redisDelta{Type: "counter", Key: key, ExpiresAt: exp, Origin: a.store.nodeID, Clock: &clock, Counter: e.Counter})
 }
 
 func (a *redisSyncAdapter) broadcastDelete(key string, clock ClockValue) {

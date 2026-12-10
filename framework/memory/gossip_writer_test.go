@@ -20,7 +20,7 @@ func TestPeerConnPreservesSendOrder(t *testing.T) {
 	server := <-serverCh
 	defer server.Close()
 
-	pc := newPeerConn(client, slog.Default())
+	pc := newPeerConn(client, slog.Default(), nil)
 	defer pc.close()
 
 	const n = 200
@@ -78,7 +78,7 @@ func TestPeerConnOverflowDropsPeer(t *testing.T) {
 	a, b := net.Pipe() // unbuffered: with no reader on b, the first write blocks
 	defer b.Close()
 
-	pc := newPeerConn(a, slog.New(slog.DiscardHandler))
+	pc := newPeerConn(a, slog.New(slog.DiscardHandler), nil)
 	defer pc.close()
 
 	for i := 0; i < peerQueueSize+8; i++ {

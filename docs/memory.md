@@ -38,7 +38,7 @@ mem.Set("session:abc123", sessionData, 30*time.Minute)
 // Get
 val, ok := mem.Get("session:abc123")
 
-// Atomic increment (for rate limiting, counters)
+// Atomic increment: cluster-wide, increments on every node add up
 n := mem.Incr("counter:page_views")
 
 // Delete
@@ -62,9 +62,16 @@ Wildcards: `*` matches one segment, `**` matches any depth.
 
 ## Cross-Node Sync
 
-By default, Oni Memory uses a built-in TCP gossip protocol for cross-node sync. Set/Delete/Publish operations are broadcast to all peers.
+By default, Oni Memory uses a built-in TCP gossip protocol for cross-node sync. Set/Delete/Expire/Publish operations are broadcast to all peers.
 
-**Conflict resolution:** Last-write-wins with vector clocks.
+**Conflict resolution:** Last-write-wins with vector clocks for values.
+Counters (`Incr`/`IncrBy`/`Decr`) are a PN-counter instead, so increments made
+concurrently on different nodes add up rather than overwrite each other.
+
+**Catch-up:** when a peer link comes up (a restart, a network blip, a dropped
+slow peer), the dialing node streams its full state to the other side, so a
+node that missed writes converges without waiting for them to be rewritten.
+See [scaling.md](scaling.md) for the limits.
 
 ### Optional: Use Redis for sync
 
@@ -77,9 +84,12 @@ mem := memory.New(memory.Options{
 })
 ```
 
+Counters work the same over Redis. Catch-up does not: Redis pub/sub has no
+per-peer link, so a node only sees writes made while it is connected.
+
 ## Snapshot & Restore
 
-On graceful shutdown, Oni Memory writes a snapshot to `SnapshotPath`. On next startup it restores automatically:
+On graceful shutdown, Oni Memory writes a snapshot to `SnapshotPath`. On next startup it restores automatically, including counter state and the node's vector clock (so a restarted cluster node's new writes still win over its old ones). A clustered node skips a snapshot older than 24 hours and catches up from its peers instead:
 
 ```go
 mem := memory.New(memory.Options{

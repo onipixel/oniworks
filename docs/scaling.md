@@ -37,6 +37,16 @@ What you get:
 
 - **KV replication** — last-writer-wins via vector clocks; deletes carry
   tombstones so a reordered update cannot resurrect a deleted key.
+- **Cluster-wide counters** — `Incr`/`IncrBy`/`Decr` are a PN-counter: each
+  node counts in its own slot and peers merge by per-node max, so concurrent
+  increments on every node add up exactly (1000 `Incr` on each of 2 nodes
+  reads 2000 everywhere). `Set` or `Delete` resets a counter; if a reset races
+  with increments on another node, the reset wins. A counter's TTL is kept by
+  `Incr` and can be extended cluster-wide with `Expire`, not removed.
+- **Catch-up on reconnect** — whenever a link comes up, the dialing node
+  streams its full state (values, counters, delete tombstones) before any new
+  delta, so a peer that was down or partitioned converges without waiting for
+  the next write. Every node dials every peer, so both sides catch up.
 - **Cross-node broadcasts** — `hub.Broadcast` on node 2 reaches websocket
   clients on node 1 (covered by `framework/realtime/multinode_test.go`).
 - **Cross-node presence** — `hub.Members("chat.room1")` counts members from
@@ -47,11 +57,19 @@ What you get:
 
 Limits to respect:
 
-- `Incr` and `CompareAndSwap` are **node-local**. Concurrent increments on two
-  nodes converge to one node's value, not the sum (a PN-counter data model is
-  a post-1.0 item). Keep counters and locks on one node, or use Redis.
-- Gossip is eventually consistent. Deltas sent while a peer is down are lost
-  (no anti-entropy replay yet) — the peer converges on the next write.
+- `CompareAndSwap` is still **node-local**: it is not a cluster lock. Cluster
+  CAS and locks (one owner per key, majority rule, leases) are the next item on
+  the roadmap; until then keep locks on one node.
+- Gossip is eventually consistent: reads on a node can lag a write elsewhere
+  by the network delay.
+- Delete tombstones live 24 hours (or until the deleted key's own TTL, if
+  sooner). A node cut off for longer than that could push back keys deleted
+  meanwhile, so a node restarting from a snapshot older than 24 hours skips the
+  snapshot and catches up from its peers instead. A node partitioned (but
+  running) for more than 24 hours should be restarted without its snapshot.
+- Catch-up sends the full state on every reconnect; it is sized for the
+  thousands-to-tens-of-thousands of keys a session/presence/counter workload
+  holds, not for millions.
 - Sessions stay node-local: use a **sticky load balancer** (or the Redis
   session driver) so a user lands on the node that holds their session.
 
