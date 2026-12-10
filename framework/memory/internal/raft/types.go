@@ -63,6 +63,10 @@ const (
 	MsgApp     // AppendEntries; an empty one is a heartbeat
 	MsgAppResp // also answers MsgSnap
 	MsgSnap    // InstallSnapshot
+	// MsgReadIndex asks the leader for a read index (from a follower);
+	// MsgReadIndexResp carries it back. See Raft.ReadIndex.
+	MsgReadIndex
+	MsgReadIndexResp
 )
 
 // Message is the only thing nodes exchange.
@@ -83,6 +87,18 @@ type Message struct {
 	Commit   uint64
 	Reject   bool
 	Snapshot *Snapshot
+
+	// Context identifies a read request: carried by MsgReadIndex(Resp) and
+	// by the heartbeat that confirms leadership for it, echoed in the
+	// heartbeat's MsgAppResp.
+	Context []byte
+}
+
+// ReadState answers a ReadIndex request: once the node has applied Index,
+// its state machine reflects every write committed before the request.
+type ReadState struct {
+	Index   uint64
+	Context []byte
 }
 
 // Ready is a batch of work for the caller; see the package comment.
@@ -97,6 +113,7 @@ type Ready struct {
 	Entries          []Entry
 	Messages         []Message
 	CommittedEntries []Entry
+	ReadStates       []ReadState
 }
 
 // ErrNotLeader is returned by Propose on a node that is not the leader.

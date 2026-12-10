@@ -16,10 +16,12 @@ type cluster struct {
 	up    map[uint64]bool
 	queue []Message
 	cfg   func(id uint64) Config
+	reads map[uint64][]ReadState // read answers each node received
 }
 
 func newCluster(t *testing.T, size, maxMsgEntries int) *cluster {
-	c := &cluster{t: t, nodes: map[uint64]*Raft{}, store: map[uint64]*simStorage{}, up: map[uint64]bool{}}
+	c := &cluster{t: t, nodes: map[uint64]*Raft{}, store: map[uint64]*simStorage{}, up: map[uint64]bool{},
+		reads: map[uint64][]ReadState{}}
 	for i := 1; i <= size; i++ {
 		c.ids = append(c.ids, uint64(i))
 	}
@@ -49,6 +51,7 @@ func (c *cluster) flush() {
 			rd := r.Ready()
 			c.store[id].save(rd)
 			c.queue = append(c.queue, rd.Messages...)
+			c.reads[id] = append(c.reads[id], rd.ReadStates...)
 			r.Advance(rd)
 		}
 	}
@@ -237,5 +240,51 @@ func TestRestartKeepsVote(t *testing.T) {
 		if m.Type == MsgVoteResp && m.To == 2 && !m.Reject {
 			t.Fatal("restarted node voted twice in one term")
 		}
+	}
+}
+
+// TestDeposedLeaderCannotServeReads: a leader cut off from the others still
+// believes it leads until CheckQuorum runs. Meanwhile the majority elects a
+// new leader and commits a write. A read on the old leader must not be
+// answered from its stale state, not even when a late duplicate of an older
+// read's heartbeat answer arrives (that answer predates the new read).
+func TestDeposedLeaderCannotServeReads(t *testing.T) {
+	c := newCluster(t, 3, 64)
+	c.elect(1, among(1, 2, 3))
+	c.pump(among(1, 2, 3))
+
+	// Read A on S1 is confirmed normally; keep a copy of S2's answer to it.
+	var lateAck *Message
+	_ = c.nodes[1].ReadIndex([]byte("A"))
+	c.pumpEdit(func(m Message) (Message, bool) {
+		if m.Type == MsgAppResp && m.From == 2 && string(m.Context) == "A" {
+			cp := m
+			lateAck = &cp
+		}
+		return m, among(1, 2, 3)(m)
+	})
+	if lateAck == nil {
+		t.Fatal("setup: no answer to read A")
+	}
+	if len(c.reads[1]) != 1 {
+		t.Fatalf("setup: read A not answered: %+v", c.reads[1])
+	}
+	c.reads[1] = nil
+
+	// S1 is cut off. S2 and S3 elect S2, which commits a write.
+	c.elect(2, among(2, 3))
+	_ = c.nodes[2].Propose([]byte("new"))
+	c.pump(among(2, 3))
+	committed := c.nodes[2].commit
+	if !c.nodes[1].IsLeader() {
+		t.Fatal("setup: S1 should still believe it leads")
+	}
+
+	// Read B on S1, and the late duplicate of S2's answer to read A arrives.
+	_ = c.nodes[1].ReadIndex([]byte("B"))
+	c.nodes[1].Step(*lateAck)
+	c.pump(among(1)) // S1's heartbeats for B reach nobody
+	for _, rs := range c.reads[1] {
+		t.Fatalf("deposed leader answered read %q with index %d (the new leader had committed %d)", rs.Context, rs.Index, committed)
 	}
 }

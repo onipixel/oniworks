@@ -54,6 +54,20 @@ type Raft struct {
 
 	votes map[uint64]bool
 	prs   map[uint64]*progress
+
+	// Linearizable reads (leader side): requests waiting for a majority to
+	// confirm leadership, in arrival order, and requests that arrived before
+	// this leader committed an entry of its own term.
+	reads      []readReq
+	readsQueue []readReq
+	readStates []ReadState // answered, for the next Ready
+}
+
+type readReq struct {
+	ctx   []byte
+	index uint64
+	from  uint64 // 0 = this node
+	acks  map[uint64]bool
 }
 
 // New creates a node from its persisted state (zero State for a fresh node).
@@ -147,6 +161,7 @@ func (r *Raft) becomeFollower(term, lead uint64) {
 	}
 	r.role, r.lead = follower, lead
 	r.prs = nil
+	r.reads, r.readsQueue = nil, nil // unanswered reads time out at the caller
 	r.resetTimers()
 }
 
@@ -309,7 +324,87 @@ func (r *Raft) Step(m Message) {
 		if r.role == leader {
 			r.handleAppendResp(m)
 		}
+	case MsgReadIndex:
+		if r.role == leader {
+			r.handleReadIndex(m.From, m.Context)
+		}
+	case MsgReadIndexResp:
+		r.readStates = append(r.readStates, ReadState{Index: m.Index, Context: m.Context})
 	}
+}
+
+// ─────────────────────────── linearizable reads ────────────────────
+
+// ReadIndex asks for a read index identified by ctx (unique per request).
+// The answer arrives as a ReadState in a later Ready; once the node has
+// applied ReadState.Index, its state machine reflects every write committed
+// before the request, so serving the read from it is linearizable. Requests
+// can be lost (leader change, dropped message): callers time out and retry.
+func (r *Raft) ReadIndex(ctx []byte) error {
+	switch {
+	case r.role == leader:
+		r.handleReadIndex(0, ctx)
+	case r.lead != 0:
+		r.send(Message{Type: MsgReadIndex, To: r.lead, Term: r.term, Context: ctx})
+	default:
+		return ErrNotLeader
+	}
+	return nil
+}
+
+func (r *Raft) handleReadIndex(from uint64, ctx []byte) {
+	req := readReq{ctx: ctx, from: from, acks: map[uint64]bool{r.id: true}}
+	if t, _ := r.termAt(r.commit); t != r.term {
+		// A new leader's commit index can lag entries committed under the
+		// old leader until its own no-op commits; answer after that.
+		r.readsQueue = append(r.readsQueue, req)
+		return
+	}
+	r.startRead(req)
+}
+
+func (r *Raft) startRead(req readReq) {
+	req.index = r.commit
+	r.reads = append(r.reads, req)
+	if len(r.peers) == 1 {
+		r.answerReads()
+		return
+	}
+	// Confirm we are still the leader: a heartbeat round tagged with ctx.
+	for _, p := range r.peers {
+		if p != r.id {
+			r.sendAppend(p, req.ctx)
+		}
+	}
+}
+
+// ackRead records that from answered the heartbeat for ctx in this term.
+// That confirms leadership for this request and every earlier one.
+func (r *Raft) ackRead(from uint64, ctx []byte) {
+	// Only requests registered before that heartbeat was sent count: an
+	// answer for an older, already-answered ctx proves nothing about newer ones.
+	i := slices.IndexFunc(r.reads, func(q readReq) bool { return string(q.ctx) == string(ctx) })
+	if i < 0 {
+		return
+	}
+	for j := 0; j <= i; j++ {
+		r.reads[j].acks[from] = true
+	}
+	r.answerReads()
+}
+
+func (r *Raft) answerReads() {
+	n := 0
+	for n < len(r.reads) && len(r.reads[n].acks) >= r.quorum() {
+		req := r.reads[n]
+		if req.from == 0 {
+			r.readStates = append(r.readStates, ReadState{Index: req.index, Context: req.ctx})
+		} else {
+			r.send(Message{Type: MsgReadIndexResp, To: req.from, Term: r.term, Index: req.index, Context: req.ctx})
+		}
+		n++
+	}
+	r.reads = r.reads[n:]
 }
 
 func (r *Raft) handleVoteRequest(m Message) {
@@ -370,12 +465,14 @@ func (r *Raft) Propose(data []byte) error {
 func (r *Raft) broadcastAppend() {
 	for _, p := range r.peers {
 		if p != r.id {
-			r.sendAppend(p)
+			r.sendAppend(p, nil)
 		}
 	}
 }
 
-func (r *Raft) sendAppend(to uint64) {
+// sendAppend sends to its next entries (or a heartbeat); readCtx tags it as
+// the leadership check for that read request.
+func (r *Raft) sendAppend(to uint64, readCtx []byte) {
 	pr := r.prs[to]
 	prev := pr.next - 1
 	prevTerm, ok := r.termAt(prev)
@@ -394,10 +491,12 @@ func (r *Raft) sendAppend(to uint64) {
 		Index: prev, LogTerm: prevTerm,
 		Entries: slices.Clone(r.slice(prev+1, hi)),
 		Commit:  r.commit,
+		Context: readCtx,
 	})
 }
 
 func (r *Raft) handleAppend(m Message) {
+	defer r.echoContext(m)
 	if m.Index < r.commit {
 		// Everything up to commit already matches the leader (committed
 		// entries are on every future leader); report that.
@@ -454,10 +553,13 @@ func (r *Raft) handleAppendResp(m Message) {
 	pr := r.prs[m.From]
 	pr.recentActive = true
 	pr.snapPending = false
+	if len(m.Context) > 0 {
+		r.ackRead(m.From, m.Context) // any answer in our term confirms leadership
+	}
 	if m.Reject {
 		// Back off; the follower's hint skips straight past what it lacks.
 		pr.next = max(pr.match+1, min(m.Index+1, pr.next-1))
-		r.sendAppend(m.From)
+		r.sendAppend(m.From, nil)
 		return
 	}
 	if m.Index > pr.match {
@@ -469,7 +571,7 @@ func (r *Raft) handleAppendResp(m Message) {
 	if r.maybeCommit() {
 		r.broadcastAppend() // let followers learn the new commit index
 	} else if pr.next <= r.lastIndex() {
-		r.sendAppend(m.From)
+		r.sendAppend(m.From, nil)
 	}
 }
 
@@ -490,7 +592,24 @@ func (r *Raft) maybeCommit() bool {
 		return false
 	}
 	r.commit = n
+	// The first commit of our own term: queued reads can be answered now.
+	queued := r.readsQueue
+	r.readsQueue = nil
+	for _, req := range queued {
+		r.startRead(req)
+	}
 	return true
+}
+
+// echoContext puts the read context of an append on the response handleAppend
+// just queued, so the leader can count it toward that read.
+func (r *Raft) echoContext(m Message) {
+	if len(m.Context) == 0 || len(r.msgs) == 0 {
+		return
+	}
+	if last := &r.msgs[len(r.msgs)-1]; last.Type == MsgAppResp && last.To == m.From {
+		last.Context = m.Context
+	}
 }
 
 func (r *Raft) send(m Message) {
@@ -504,7 +623,7 @@ func (r *Raft) hardState() HardState { return HardState{Term: r.term, Vote: r.vo
 
 // HasReady reports whether Ready would return any work.
 func (r *Raft) HasReady() bool {
-	return r.hardState() != r.prevHS || r.pendingSnap != nil || len(r.msgs) > 0 ||
+	return r.hardState() != r.prevHS || r.pendingSnap != nil || len(r.msgs) > 0 || len(r.readStates) > 0 ||
 		r.lastIndex() > r.stable || r.commitLimit() > r.applied
 }
 
@@ -514,8 +633,8 @@ func (r *Raft) commitLimit() uint64 { return min(r.commit, r.lastIndex()) }
 // Ready returns the pending work. Handle it (see the package comment), then
 // call Advance with it before calling Ready again.
 func (r *Raft) Ready() Ready {
-	rd := Ready{Messages: r.msgs, Snapshot: r.pendingSnap}
-	r.msgs = nil
+	rd := Ready{Messages: r.msgs, Snapshot: r.pendingSnap, ReadStates: r.readStates}
+	r.msgs, r.readStates = nil, nil
 	if hs := r.hardState(); hs != r.prevHS {
 		rd.HardState, rd.HardStateChanged = hs, true
 	}

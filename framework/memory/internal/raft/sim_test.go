@@ -89,6 +89,11 @@ type sim struct {
 	committed map[uint64]Entry
 	proposals int
 	disk      bool // persist through the real WAL instead of simStorage
+	// Reads: each request records the highest commit index anywhere at the
+	// moment it was made; its answer must not be lower (or the read could
+	// miss a write that had already committed).
+	reads     map[string]uint64
+	readsDone int
 }
 
 func newSim(t *testing.T, seed int64, size int) *sim {
@@ -96,6 +101,7 @@ func newSim(t *testing.T, seed int64, size int) *sim {
 		t: t, seed: seed, rng: rand.New(rand.NewSource(seed)),
 		nodes: map[uint64]*simNode{}, group: map[uint64]int{},
 		leaders: map[uint64]uint64{}, committed: map[uint64]Entry{}, doomed: map[int]uint64{},
+		reads: map[string]uint64{},
 	}
 	for i := 1; i <= size; i++ {
 		s.ids = append(s.ids, uint64(i))
@@ -177,6 +183,18 @@ func (s *sim) step(chaos bool) {
 	if id, ok := s.doomed[s.now]; ok && chaos {
 		s.crash(s.nodes[id])
 		delete(s.doomed, s.now)
+	}
+	if s.chance(0.15) {
+		if n := s.pick(); n.up {
+			ctx := fmt.Sprintf("read-%d-%d", s.now, n.id)
+			var want uint64
+			for _, id := range s.ids {
+				want = max(want, s.nodes[id].r.commit) // down nodes' commits count: committed is forever
+			}
+			if n.r.ReadIndex([]byte(ctx)) == nil {
+				s.reads[ctx] = want
+			}
+		}
 	}
 	if chaos {
 		// Crash before Ready: whatever the node changed in memory this tick
@@ -290,6 +308,16 @@ func (s *sim) ready(n *simNode) {
 			for _, e := range n.sm {
 				s.checkCommitted(n, e)
 			}
+		}
+		for _, rs := range rd.ReadStates {
+			want, ok := s.reads[string(rs.Context)]
+			if !ok {
+				s.fail("node %d got an answer to unknown read %q", n.id, rs.Context)
+			}
+			if rs.Index < want {
+				s.fail("linearizable read: %q answered with index %d, but %d was committed before it was asked", rs.Context, rs.Index, want)
+			}
+			s.readsDone++
 		}
 		for _, e := range rd.CommittedEntries {
 			if e.Index != n.smLast+1 {
@@ -449,6 +477,7 @@ func (s *sim) heal() {
 			}
 		}
 		if done {
+			s.healedRead()
 			return
 		}
 	}
@@ -460,6 +489,29 @@ func (s *sim) heal() {
 }
 
 // runSeed runs one seeded simulation and returns its failure, if any.
+// healedRead: with the network healthy, a read from a follower is answered.
+func (s *sim) healedRead() {
+	before := s.readsDone
+	for deadline := s.now + 200; s.now < deadline; {
+		if s.now%20 == 0 {
+			n := s.pick()
+			ctx := fmt.Sprintf("healed-%d", s.now)
+			var want uint64
+			for _, id := range s.ids {
+				want = max(want, s.nodes[id].r.commit)
+			}
+			if n.r.ReadIndex([]byte(ctx)) == nil {
+				s.reads[ctx] = want
+			}
+		}
+		s.step(false)
+		if s.readsDone > before {
+			return
+		}
+	}
+	s.fail("liveness: no read answered within 200 healed ticks")
+}
+
 func runSeed(t *testing.T, seed int64) error { return runSeedOn(t, seed, false, 1500) }
 
 func runSeedOn(t *testing.T, seed int64, disk bool, ticks int) (err error) {
@@ -503,6 +555,7 @@ func runSeedOn(t *testing.T, seed int64, disk bool, ticks int) (err error) {
 	if len(s.committed) == 0 {
 		s.fail("nothing was ever committed")
 	}
+
 	return nil
 }
 
