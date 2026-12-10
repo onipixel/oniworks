@@ -60,7 +60,9 @@ In rough order:
    subsystem and doubles as an integration test.
 4. **Docs site** at oniworks.dev. The content is drafted and kept outside this repository.
 5. **Coverage** toward 70%, and Redis drivers exercised in CI.
-6. **Tag the next version** once 1 and 2 are done.
+6. **Benchmarks on Linux** — the published stress numbers are from Windows; re-run them on
+   Linux, and add numbers for the cluster (replication and coordinated operations).
+7. **Tag the next version** once 1 and 2 are done.
 
 **On hold: OniMail.** A self-hosted, Gmail-style private email platform built on OniWorks.
 A prototype exists outside this repository; work is paused until the framework is finished.

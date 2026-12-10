@@ -16,7 +16,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log/slog"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -268,7 +268,7 @@ func runHTTP() {
 			req, _ := http.NewRequest("GET", tcpSrv.URL+"/ping", nil)
 			resp, _ := tcpClient.Do(req)
 			if resp != nil {
-				resp.Body.Close()
+				drainClose(resp)
 			}
 		}()
 	}
@@ -281,7 +281,7 @@ func runHTTP() {
 		if err != nil {
 			return 0, err
 		}
-		resp.Body.Close()
+		drainClose(resp)
 		if resp.StatusCode != 200 {
 			return 0, fmt.Errorf("status %d", resp.StatusCode)
 		}
@@ -465,8 +465,10 @@ func runDatabase() {
 	}
 	fmt.Printf("  %sseeded 1,000 rows into oni_stress%s\n", gray, reset)
 
-	// Silence query logging during stress test
-	db.SetLogLevel(slog.LevelError)
+	// Queries are logged at the DB's log level, Debug by default, which the
+	// default logger drops. (Do not raise it here to "silence" logging:
+	// SetLogLevel is the level queries are logged at, so LevelError prints
+	// every query and the benchmark ends up measuring log writes.)
 	database.SetDefault(db)
 
 	// Simple SELECT by primary key
@@ -844,6 +846,14 @@ func runWebSocket() {
 }
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
+
+// drainClose reads the body to the end before closing it. Closing an unread
+// body makes the HTTP client discard the connection, so a "keep-alive" test
+// that skips this measures TCP connection setup, one handshake per request.
+func drainClose(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+}
 
 func min(a, b int) int {
 	if a < b {

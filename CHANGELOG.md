@@ -74,6 +74,11 @@ All notable changes to OniWorks are documented here.
 - `oni serve --port` had no effect: the command set `APP_PORT`, which nothing read.
   `Application.Serve` now uses `APP_PORT` when set, over `server.port`; a plain
   `oni serve` leaves the configured port alone, and an invalid `APP_PORT` is an error.
+- `testing/stress`: the HTTP-over-TCP test closed each response without reading it, so the
+  client opened a new connection per request and the "keep-alive" row measured TCP
+  connection setup (about 10K req/s). It now reads the body and measures 212K req/s on
+  the same machine. The database tests also logged every query at error level, which
+  slowed them; that call is removed. The README table is re-measured, with p99 latency.
 
 ### Known issues
 

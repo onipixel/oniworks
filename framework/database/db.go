@@ -157,7 +157,9 @@ func (db *DB) WithLogger(l *slog.Logger) *DB {
 	return db
 }
 
-// SetLogLevel sets the minimum log level for query logging (default: slog.LevelDebug).
+// SetLogLevel sets the level every query is logged at (default:
+// slog.LevelDebug, which a logger at Info drops). It is not a threshold:
+// raising it makes queries more visible, not less.
 func (db *DB) SetLogLevel(level slog.Level) { db.logLevel = level }
 
 // SQLDB exposes the underlying *sql.DB for advanced use (migrations, raw exec, etc.).

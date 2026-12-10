@@ -427,24 +427,29 @@ a stress smoke runs on every push.
 <details>
 <summary><b>Under concurrent load</b> — the full stress run</summary>
 
-Under concurrent load (`testing/stress`, 50 workers, Go 1.25, Windows):
+Under concurrent load (`testing/stress`: 50 workers, 8 s per test, Go 1.25, Windows, Ryzen 9 7940HS, client and server in one process). One run on 2026-12-10 against a local PostgreSQL 18:
 
-| Component | Test | Throughput |
-|---|---|---|
-| HTTP Router | GET (in-process) | **1.6M req/s** |
-| HTTP Router | GET with 2 params | **1.4M req/s** |
-| HTTP Router | POST + JSON bind | **1.1M req/s** |
-| HTTP Router | TCP round-trip | **10K req/s** |
-| Oni Memory | Get (10K keys) | **8.7M ops/s** |
-| Oni Memory | Incr (50-way contention) | **2.9M ops/s** |
-| Oni Memory | Pub/Sub (20 subscribers) | **21M msg/s effective** |
-| PostgreSQL* | SELECT by PK | **194K qps** |
-| PostgreSQL* | INSERT | **59K qps** |
-| PostgreSQL* | Transaction (R+W) | **17K tx/s** |
-| WebSocket | Round-trip echo | **544K msg/s** |
-| WebSocket | Broadcast delivery | **100% to 50 conns** (78,750/78,750) |
+| Component | Test | Throughput | p99 latency |
+|---|---|---|---|
+| HTTP router | GET, in-process | **1.9M req/s** | < 0.1 ms |
+| HTTP router | GET with 2 params, in-process | **1.7M req/s** | < 0.1 ms |
+| HTTP router | POST + JSON bind, in-process | **1.2M req/s** | 0.4 ms |
+| HTTP router | GET over TCP, keep-alive | **212K req/s** | 1.7 ms |
+| Oni Memory | Get (10K keys) | **9.1M ops/s** | < 0.1 ms |
+| Oni Memory | Incr (50-way contention) | **5.2M ops/s** | < 0.1 ms |
+| Oni Memory | Pub/Sub, 20 subscribers | **1.4M publishes/s** (27.9M deliveries/s) | 1.0 ms |
+| PostgreSQL | SELECT by primary key | **191K qps** | 1.0 ms |
+| PostgreSQL | INSERT | **55K qps** | 2.0 ms |
+| PostgreSQL | Transaction (read + write) | **16.6K tx/s** | 15 ms |
+| WebSocket | Round-trip echo, 50 connections | **385K msg/s** | 1.0 ms |
+| WebSocket | Broadcast delivery | **100% to 50 connections** (129,950 / 129,950) | |
 
-<sub>*PostgreSQL rows are from an earlier run against a local Postgres 18; the rest were re-measured after the router rewrite.</sub>
+How to read it:
+
+- The in-process rows include building each test request, so they understate the router; the microbenchmarks above are the router's own cost.
+- The loopback rows (TCP, WebSocket) vary between runs: the WebSocket echo measured between 385K and 504K msg/s on the same day.
+- These are Windows numbers. Loopback TCP is cheaper on Linux, so the TCP and WebSocket rows should rise there; a Linux run is planned.
+- Nothing here measures a cluster yet: gossip replication and coordinated operations (locks, compare-and-swap, the shared queue) have no published numbers.
 
 Run it yourself: `go run ./testing/stress --workers 50 --duration 8s`
 
