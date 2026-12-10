@@ -37,7 +37,7 @@ Most Go web libraries give you routing and leave the rest to you. OniWorks gives
 | WebSocket realtime (Oni Socket) — multi-node verified | ✅ |
 | Distributed in-memory store (Oni Memory) — gossip or Redis sync | ✅ |
 | Queue + background jobs (at-least-once, memory + Redis) | ✅ |
-| Scheduler / cron | ✅ |
+| Scheduler / cron — one run per tick across nodes (`WithLock`) | ✅ |
 | Sessions (memory + Redis drivers) | ✅ |
 | Mail / SMTP | ✅ |
 | File storage (local + S3-compatible) | ✅ |
@@ -71,6 +71,8 @@ oni serve
 package main
 
 import (
+    "log"
+
     "github.com/onipixel/oniworks/framework/app"
     onihttp "github.com/onipixel/oniworks/framework/http"
     "github.com/onipixel/oniworks/framework/routing"
@@ -88,17 +90,22 @@ func main() {
         })
     })
 
-    oni.Serve()
+    if err := oni.Serve(); err != nil {
+        log.Fatal(err)
+    }
 }
 ```
 
-## Realtime in 15 lines
+## Realtime in 20 lines
 
 ```go
 hub := realtime.New(realtime.Options{Memory: mem})
 
 // Server: route channel events
 hub.Channel("chat.{room}", func(conn *realtime.Conn, e *realtime.Event) error {
+    if e.Type == realtime.EventTypeSubscribe {
+        return nil // runs on subscribe too: return an error here to deny access
+    }
     return hub.Broadcast("chat."+e.Params["room"], e.Payload)
 })
 
@@ -304,8 +311,10 @@ r.Get("/ws", hub.Handler())
 
 ```go
 mem := memory.New(memory.Options{
-    Persist:  true,         // snapshot on shutdown
-    BindAddr: ":7946",      // enable TCP gossip for multi-node
+    Persist:      true,                       // snapshot on shutdown
+    BindAddr:     ":7946",                    // enable TCP gossip for multi-node
+    NodeID:       "node-1",                   // stable per node (multi-node)
+    GossipSecret: os.Getenv("GOSSIP_SECRET"), // same on every node
 })
 
 mem.Set("session:abc", data, 2*time.Hour)
@@ -313,13 +322,14 @@ mem.Incr("page:views")                          // atomic counter
 mem.CompareAndSwap("lock", nil, "held", 30*time.Second)
 
 cancel := mem.Subscribe("orders.*", func(topic string, payload any) {
-    // fan-out pub/sub — 7M+ effective messages/sec
+    // fan-out pub/sub — ~20M effective messages/sec
 })
 ```
 
 Memory-first is the default everywhere: a single node needs no external
 services. For multi-node, choose your transport — the built-in gossip cluster
-(authenticated with a shared secret, vector-clock LWW with delete tombstones)
+(HMAC challenge-response auth — the secret never goes on the wire — and
+vector-clock LWW with delete tombstones)
 or Redis (`memory.Options{RedisURL}`). Sessions and the queue have Redis
 drivers too. See [docs/scaling.md](docs/scaling.md).
 
@@ -399,7 +409,7 @@ oni db:seed                     Run seeders
 oni queue:work                  Start queue worker
 oni schedule:run                Run scheduled tasks
 oni route:list                  List all routes (--json for tooling)
-oni key:generate                Generate APP_KEY
+oni key:generate                Generate APP_KEY (--force to replace an existing one)
 oni health                      Run health checks
 ```
 
@@ -418,7 +428,7 @@ oni health                      Run health checks
 | [Scaling](docs/scaling.md) | Multi-node deployment — gossip vs Redis |
 | [Frontend](docs/frontend.md) | Vite + TypeScript + Tailwind integration |
 | [CLI Reference](docs/cli.md) | All `oni` commands |
-| [Testing](docs/testing.md) | HTTP test helpers, assertions |
+| [Testing](docs/testing.md) | HTTP test helpers, fakes for mail / queue / storage |
 
 > 📖 Full documentation site — coming soon at **oniworks.dev**
 
@@ -443,11 +453,12 @@ Follow this repo for updates.
 
 ## Status
 
-**v1.0.0.** The framework has been through two full audit-and-hardening
-passes (security defaults, data-layer correctness, concurrency under load, hot-path
-performance) — every fix locked in with a regression test. 29 test packages, a live-Postgres
-integration suite, a two-node realtime integration test, and CI running the race detector,
-a perf-regression gate, a stress smoke, and a coverage ratchet.
+**v1.0.0 + audit pass 3 (on `main`, not yet tagged).** The framework has been through
+three full audit-and-hardening passes (security defaults, data-layer correctness,
+concurrency under load, multi-node behavior, hot-path performance) — every fix locked in
+with a regression test. 31 test packages, a live-Postgres integration suite, a two-node
+realtime integration test, and CI running the race detector, a perf-regression gate, a
+stress smoke, and a coverage ratchet.
 
 - [x] Core HTTP layer + radix-tree router (zero-alloc dispatch)
 - [x] Query builder — NULL-safe scanner, eager loading, upsert, aggregates, chunking, cursor pagination
@@ -465,6 +476,8 @@ a perf-regression gate, a stress smoke, and a coverage ratchet.
 - [x] TS realtime client (`@oniworks/socket`)
 - [x] Stress suite + CI gates
 - [x] `v1.0.0` tagged — CI fully green (race detector, live Postgres, perf gate, stress)
+- [x] Audit pass 3 — ~65 fixes: login cookie, gossip auth, proxy IP spoofing, Redis queue
+      poison jobs, multi-node scheduler/presence/broadcast, validation, admin, migration lock
 - [ ] Hosted documentation site (oniworks.dev)
 - [ ] OniMail package (coming soon)
 - [ ] OAuth / social login, 2FA, image processing (post-1.0)
@@ -472,6 +485,29 @@ a perf-regression gate, a stress smoke, and a coverage ratchet.
 See [ROADMAP.md](ROADMAP.md) for the milestone history and [CHANGELOG.md](CHANGELOG.md)
 for the full list of changes — including **breaking changes** if you're upgrading from
 an earlier checkout.
+
+### Upgrading from v1.0.0
+
+Audit pass 3 changes behavior in a few places:
+
+- **Gossip cluster** — new handshake (HMAC challenge-response). Upgrade every node
+  together; old and new nodes cannot connect to each other.
+- **Sessions** — `_auth_user_id` is stored as a string (IDs above 2^53 survived JSON
+  stores incorrectly). Use `guard.UserFromSession`; code that type-asserts `int64` breaks.
+- **Column mapping** — untagged acronym fields map to `author_id`, `id`, `http_code`
+  (previously `author_i_d`, `i_d`, …). Add `db` tags if your schema used the old names.
+- **Queries** — a failing `AfterFind` hook now fails the query; `WhereIn`/`WhereNull`
+  reject column names that aren't plain identifiers.
+- **Uploads** — `UploadConfig.MaxSize` also caps the whole request; `Store` never
+  overwrites, so use the path it returns.
+- **Realtime** — slow clients are disconnected (they reconnect and resume) instead of
+  silently losing events; channel names are limited to letters, digits, `.`, `_`, `-`;
+  max 256 subscriptions per connection; connection IDs and presence keys changed format.
+- **Removed** — client `joining()`/`leaving()` (never fired), `ClockValue.Equal`,
+  `EventTypeDisconnect`, `deploy.Manager.GenerateCaddyJSON`, the `oni make …` / `oni secrets …`
+  group aliases (use `oni make:*` / `oni secrets:*`).
+- **CLI** — `oni key:generate` refuses to replace an existing `APP_KEY` without `--force`;
+  `oni make:*` refuses to overwrite files.
 
 ---
 
