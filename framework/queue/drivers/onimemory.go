@@ -47,6 +47,10 @@ func NewOniMemory(mem *memory.Store) *OniMemory {
 	return &OniMemory{mem: mem, tokens: map[*queue.Payload]*memory.QueueJob{}}
 }
 
+// popTimeout bounds one pop's consensus round. A pop that timed out but did
+// commit leaves a reservation nobody holds; it comes back after Visibility.
+const popTimeout = 5 * time.Second
+
 func (o *OniMemory) visibility() time.Duration {
 	if o.Visibility > 0 {
 		return o.Visibility
@@ -63,6 +67,10 @@ func (o *OniMemory) Push(ctx context.Context, q string, p *queue.Payload) error 
 }
 
 func (o *OniMemory) Pop(ctx context.Context, q string) (*queue.Payload, error) {
+	// The worker's context has no deadline, and a pop forwarded to a leader
+	// that then dies is never answered: without this the worker hangs for good.
+	ctx, cancel := context.WithTimeout(ctx, popTimeout)
+	defer cancel()
 	j, err := o.mem.QueuePop(ctx, q, o.visibility())
 	if err != nil || j == nil {
 		return nil, err
