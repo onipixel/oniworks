@@ -1,52 +1,97 @@
-# OniWorks
+<div align="center">
 
-OniWorks is a batteries-included Go web framework, inspired by Laravel, that thinks in realtime: built for live, connected applications.
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg"><img src="docs/assets/banner-light.svg" width="100%" alt="OniWorks: the Go framework that thinks in realtime. An event flows from socket to memory to broadcast to the UI, and is persisted to PostgreSQL when needed."></picture>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="modernreadme-assets/wave-dark.svg"><img src="modernreadme-assets/wave-light.svg" alt=""></picture>
+**OniWorks is a batteries-included Go web framework, inspired by Laravel, built for live, connected applications.**<br>
+Routing, a query builder, auth, WebSockets, a distributed in-memory store, queues, a scheduler and a Vite + TypeScript frontend layer, in one module.
 
-![Go 1.25+](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go) ![MIT License](https://img.shields.io/badge/license-MIT-green?style=flat) ![v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue?style=flat) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-primary-336791?style=flat&logo=postgresql)
+[![CI](https://github.com/onipixel/oniworks/actions/workflows/ci.yml/badge.svg)](https://github.com/onipixel/oniworks/actions/workflows/ci.yml) ![Go 1.25+](https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go) ![MIT License](https://img.shields.io/badge/license-MIT-green?style=flat) ![v1.0.0](https://img.shields.io/badge/version-v1.0.0-blue?style=flat) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-primary-336791?style=flat&logo=postgresql)
 
-It provides a full MVC stack, a type-safe query builder, authentication, WebSockets, a distributed in-memory store, queues, a scheduler, and a Vite+TypeScript frontend layer — all with a single import.
+[Features](#features) · [Quick start](#quick-start) · [Examples](#examples) · [A closer look](#a-closer-look) · [Performance](#performance) · [Documentation](#documentation) · [Status](#status)
 
-```
-event → socket → memory → broadcast → UI
-                    ↓
-             persist → PostgreSQL (when needed)
-```
-
-**Repository:** [github.com/onipixel/oniworks](https://github.com/onipixel/oniworks) · Maintained by **[OniPixel](https://github.com/onipixel)**
+</div>
 
 ---
 
-## Why OniWorks?
+## Features
 
-Most Go web libraries give you routing and leave the rest to you. OniWorks gives you the whole stack:
+Most Go web libraries give you routing and leave the rest to you. OniWorks gives you the whole stack, and a single node needs no external services.
 
-| Feature | Status |
-|---|---|
-| HTTP routing (radix tree, zero-alloc dispatch) + middleware | ✅ |
-| Query builder (PostgreSQL + MySQL) — upsert, aggregates, chunking, cursor pagination | ✅ |
-| Migrations + seeders | ✅ |
-| Auth (JWT + sessions + CSRF + RBAC) | ✅ |
-| Request validation (`c.Validate()`, custom messages) | ✅ |
-| WebSocket realtime (Oni Socket) — multi-node verified | ✅ |
-| Distributed in-memory store (Oni Memory) — gossip or Redis sync | ✅ |
-| Cluster locks, compare-and-swap and linearizable reads — built in, no Redis | ✅ |
-| Queue + background jobs (at-least-once; shared across nodes via Oni Memory, Redis optional) | ✅ |
-| Scheduler / cron — one run per tick across nodes (`WithLock`) | ✅ |
-| Sessions — Oni Memory driver shared across nodes (no sticky LB), Redis optional | ✅ |
-| Mail / SMTP — implemented and unit-tested; not yet verified against a real mail server | ⚠️ |
-| File storage (local + S3-compatible) | ✅ |
-| Auto TLS via Caddy (Oni Deploy) | ✅ |
-| CLI code generator (`oni make:*`) | ✅ |
-| Admin panel (auto-generated CRUD, CSRF-protected) | ✅ |
-| Prometheus metrics + health checks | ✅ |
-| Vite + TypeScript + Tailwind v4 | ✅ |
-| TypeScript generation — types **and** a typed API client from your routes | ✅ |
+<table>
+<tr>
+<td valign="top" width="33%">
+
+**HTTP & routing**
+
+Radix-tree router with zero-allocation dispatch, groups, named routes, middleware, and request validation with `c.Validate()`.
+
+</td>
+<td valign="top" width="33%">
+
+**Data**
+
+Query builder for PostgreSQL and MySQL: eager loading, upserts, aggregates, chunking, cursor pagination, soft deletes. Migrations and seeders.
+
+</td>
+<td valign="top" width="33%">
+
+**Auth**
+
+JWT and sessions, CSRF protection, role-based access control, session rotation on login and logout.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**Realtime — Oni Socket**
+
+WebSocket channels with presence, backpressure and reconnect/resume. Broadcasts cross nodes. Ships with a TypeScript client.
+
+</td>
+<td valign="top">
+
+**Oni Memory**
+
+Distributed key-value store with pub/sub and TTLs, synced by built-in gossip or Redis. Cluster locks, compare-and-swap and linearizable reads with no Redis.
+
+</td>
+<td valign="top">
+
+**Background work**
+
+At-least-once queue shared across nodes, a cron scheduler that runs each tick once per cluster, and sessions shared without a sticky load balancer.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**Frontend**
+
+Vite + TypeScript + Tailwind v4. Generates TypeScript types from Go structs and a typed API client from your routes.
+
+</td>
+<td valign="top">
+
+**Operations**
+
+`oni` CLI and code generators, an admin panel, Prometheus metrics, health checks, automatic TLS through Caddy, backups.
+
+</td>
+<td valign="top">
+
+**Files & mail**
+
+Local and S3-compatible storage. SMTP mail is implemented and unit-tested, but ⚠️ not yet verified against a real mail server.
+
+</td>
+</tr>
+</table>
 
 ---
 
-## <img src="modernreadme-assets/install.svg" width="24" height="24" alt=""> Quick Start
+## Quick start
 
 Requires Go 1.25 or later. `oni migrate` needs the PostgreSQL (or MySQL)
 database named in the project's `.env`; nothing else has to be running.
@@ -71,7 +116,11 @@ curl http://localhost:8080/
 # {"message":"Welcome to my-app!","powered":"OniWorks"}
 ```
 
-## <img src="modernreadme-assets/code.svg" width="24" height="24" alt=""> Hello World
+---
+
+## Examples
+
+### Hello world
 
 ```go
 package main
@@ -102,7 +151,7 @@ func main() {
 }
 ```
 
-## <img src="modernreadme-assets/code.svg" width="24" height="24" alt=""> Realtime in 20 lines
+### Realtime in 20 lines
 
 ```go
 hub := realtime.New(realtime.Options{Memory: mem})
@@ -127,53 +176,16 @@ socket.channel("chat.general").on("broadcast", (e) => appendMessage(e.payload))
 socket.channel("chat.general").send("chat.message", { text: "hey!" })
 ```
 
----
-
-## <img src="modernreadme-assets/modules.svg" width="24" height="24" alt=""> Architecture
-
-```
-oniworks/
-├── cmd/oni/          CLI (oni new, oni serve, oni make:*, oni migrate, ...)
-├── framework/
-│   ├── app/          Application bootstrap & IoC container
-│   ├── http/         Router, context, middleware, validation binding
-│   ├── routing/      Route groups, named routes, trie-based dispatch
-│   ├── database/     Query builder, NULL-safe scanner, eager loading
-│   ├── migrations/   Schema migration engine (Up/Down, batch rollback)
-│   ├── seeder/       Database seeders
-│   ├── auth/         JWT, sessions, bcrypt, CSRF, per-request auth
-│   ├── roles/        RBAC — roles & permissions with wildcard support
-│   ├── realtime/     Oni Socket — WebSocket hub, channels, presence
-│   ├── memory/       Oni Memory — distributed KV + pub/sub + TTL
-│   ├── queue/        Job queue (memory, Oni Memory + Redis drivers, exponential backoff)
-│   ├── scheduler/    Cron-style task scheduler (robfig/cron)
-│   ├── mail/         SMTP mailer with template support
-│   ├── storage/      File storage (local + S3-compatible)
-│   ├── validation/   Struct-tag validation with custom rules
-│   ├── config/       .env + YAML config
-│   ├── secrets/      AES-256-GCM encrypted secrets
-│   ├── logging/      Structured logger (slog)
-│   ├── errors/       Rich debug pages (dev) / clean JSON (prod)
-│   ├── health/       Health check endpoints
-│   ├── metrics/      Prometheus metrics
-│   ├── admin/        Auto-generated CRUD admin panel
-│   ├── deploy/       Caddy integration + auto TLS
-│   ├── backup/       Database backup & restore
-│   └── frontend/     Vite manifest loader + TypeScript type generator
-├── testing/
-│   ├── stress/       Load test suite (HTTP, Memory, PostgreSQL, WebSocket)
-│   └── onigram/      Integration test application
-├── client/           Oni Socket TypeScript client (@oniworks/socket)
-├── stubs/            Code generation templates
-├── examples/         Example applications
-└── docs/             Guides and the codebase handbook
-```
+Runnable apps live in [`examples/`](examples): a JSON API, a full-stack app, and a realtime chat.
 
 ---
 
-## Core Concepts
+## A closer look
 
-### Query Builder
+Each block opens to show the API.
+
+<details>
+<summary><b>Query builder</b> — lazy, fluent, NULL-safe</summary>
 
 Lazy, fluent, NULL-safe. Nothing executes until a terminal method is called:
 
@@ -236,7 +248,10 @@ err := db.Transaction(func(tx *database.DB) error {
 sql, args, _ := db.Table("users").Where("active = ?", true).ToSQL()
 ```
 
-### Request Validation
+</details>
+
+<details>
+<summary><b>Request validation</b> — bind and validate in one call</summary>
 
 Bind and validate in one call:
 
@@ -258,7 +273,10 @@ silently passing, and messages are customizable per validator
 (`v.SetMessage("min", "{field} needs at least {param} characters")`) or per
 field (`validate_msg:"required=Please enter your name"`).
 
-### End-to-end types: Go → TypeScript
+</details>
+
+<details>
+<summary><b>End-to-end types</b> — Go structs and routes to TypeScript</summary>
 
 Generate TS interfaces from your Go structs **and** a typed, dependency-free
 fetch client from your named routes:
@@ -280,7 +298,10 @@ const made = await api.user.create({ name: "Alice" }) // typed body + response
 // non-2xx throws ApiError with .status and the parsed body
 ```
 
-### Oni Socket — Realtime Platform
+</details>
+
+<details>
+<summary><b>Oni Socket</b> — the realtime platform</summary>
 
 Oni Socket is not just a WebSocket wrapper — it is a full realtime platform:
 
@@ -312,7 +333,10 @@ hub.Presence("room.{id}")  // tracks who's online per room
 r.Get("/ws", hub.Handler())
 ```
 
-### Oni Memory — Distributed In-Memory Store
+</details>
+
+<details>
+<summary><b>Oni Memory</b> — the distributed in-memory store</summary>
 
 ```go
 mem := memory.New(memory.Options{
@@ -338,48 +362,10 @@ vector-clock LWW with delete tombstones)
 or Redis (`memory.Options{RedisURL}`). Sessions and the queue have Redis
 drivers too. See [docs/scaling.md](docs/scaling.md).
 
----
+</details>
 
-## Performance
-
-The router is a per-method radix tree with pooled contexts and precomposed
-middleware chains — dispatch is **zero-allocation** and independent of how many
-routes you register (`go test -bench . ./framework/routing/`, Ryzen 9 7940HS):
-
-| Hot path (63 registered routes) | ns/op | allocs/op |
-|---|---|---|
-| Static route | **47** | **0** |
-| Param route (`/users/:id`) | **56** | **0** |
-| Param route + 3 middleware | **60** | **0** |
-| Wildcard (`/static/*filepath`) | **54** | **0** |
-
-CI enforces this: a perf gate fails the build on any allocation regression, and
-a stress smoke runs on every push.
-
-Under concurrent load (`testing/stress`, 50 workers, Go 1.25, Windows):
-
-| Component | Test | Throughput |
-|---|---|---|
-| HTTP Router | GET (in-process) | **1.6M req/s** |
-| HTTP Router | GET with 2 params | **1.4M req/s** |
-| HTTP Router | POST + JSON bind | **1.1M req/s** |
-| HTTP Router | TCP round-trip | **10K req/s** |
-| Oni Memory | Get (10K keys) | **8.7M ops/s** |
-| Oni Memory | Incr (50-way contention) | **2.9M ops/s** |
-| Oni Memory | Pub/Sub (20 subscribers) | **21M msg/s effective** |
-| PostgreSQL* | SELECT by PK | **194K qps** |
-| PostgreSQL* | INSERT | **59K qps** |
-| PostgreSQL* | Transaction (R+W) | **17K tx/s** |
-| WebSocket | Round-trip echo | **544K msg/s** |
-| WebSocket | Broadcast delivery | **100% to 50 conns** (78,750/78,750) |
-
-<sub>*PostgreSQL rows are from an earlier run against a local Postgres 18; the rest were re-measured after the router rewrite.</sub>
-
-Run it yourself: `go run ./testing/stress --workers 50 --duration 8s`
-
----
-
-## <img src="modernreadme-assets/terminal.svg" width="24" height="24" alt=""> CLI
+<details>
+<summary><b>CLI</b> — every <code>oni</code> command</summary>
 
 ```bash
 oni new <name>                  Create a new project (with .air.toml for hot reload)
@@ -418,9 +404,55 @@ oni key:generate                Generate APP_KEY (--force to replace an existing
 oni health                      Run health checks
 ```
 
+</details>
+
 ---
 
-## <img src="modernreadme-assets/guide.svg" width="24" height="24" alt=""> Documentation
+## Performance
+
+The router is a per-method radix tree with pooled contexts and precomposed
+middleware chains — dispatch is **zero-allocation** and independent of how many
+routes you register (`go test -bench . ./framework/routing/`, Ryzen 9 7940HS):
+
+| Hot path (63 registered routes) | ns/op | allocs/op |
+|---|---|---|
+| Static route | **47** | **0** |
+| Param route (`/users/:id`) | **56** | **0** |
+| Param route + 3 middleware | **60** | **0** |
+| Wildcard (`/static/*filepath`) | **54** | **0** |
+
+CI enforces this: a perf gate fails the build on any allocation regression, and
+a stress smoke runs on every push.
+
+<details>
+<summary><b>Under concurrent load</b> — the full stress run</summary>
+
+Under concurrent load (`testing/stress`, 50 workers, Go 1.25, Windows):
+
+| Component | Test | Throughput |
+|---|---|---|
+| HTTP Router | GET (in-process) | **1.6M req/s** |
+| HTTP Router | GET with 2 params | **1.4M req/s** |
+| HTTP Router | POST + JSON bind | **1.1M req/s** |
+| HTTP Router | TCP round-trip | **10K req/s** |
+| Oni Memory | Get (10K keys) | **8.7M ops/s** |
+| Oni Memory | Incr (50-way contention) | **2.9M ops/s** |
+| Oni Memory | Pub/Sub (20 subscribers) | **21M msg/s effective** |
+| PostgreSQL* | SELECT by PK | **194K qps** |
+| PostgreSQL* | INSERT | **59K qps** |
+| PostgreSQL* | Transaction (R+W) | **17K tx/s** |
+| WebSocket | Round-trip echo | **544K msg/s** |
+| WebSocket | Broadcast delivery | **100% to 50 conns** (78,750/78,750) |
+
+<sub>*PostgreSQL rows are from an earlier run against a local Postgres 18; the rest were re-measured after the router rewrite.</sub>
+
+Run it yourself: `go run ./testing/stress --workers 50 --duration 8s`
+
+</details>
+
+---
+
+## Documentation
 
 | Guide | |
 |---|---|
@@ -435,39 +467,59 @@ oni health                      Run health checks
 | [CLI Reference](docs/cli.md) | All `oni` commands |
 | [Testing](docs/testing.md) | HTTP test helpers, fakes for mail / queue / storage |
 
-### Codebase handbook
+**Codebase handbook** — for working on OniWorks itself; every statement is tied to the source file that shows it:
+[Architecture](docs/codebase/ARCHITECTURE.md) ·
+[Repository map](docs/codebase/STRUCTURE.md) ·
+[Technology stack](docs/codebase/STACK.md) ·
+[Conventions](docs/codebase/CONVENTIONS.md) ·
+[Integrations](docs/codebase/INTEGRATIONS.md) ·
+[Testing](docs/codebase/TESTING.md) ·
+[Known concerns](docs/codebase/CONCERNS.md)
 
-For working on OniWorks itself. Every statement in these pages is tied to the
-source file that shows it.
+<details>
+<summary><b>Project layout</b></summary>
 
-| Page | |
-|---|---|
-| [Architecture](docs/codebase/ARCHITECTURE.md) | What runs in a process, what crosses nodes, one request traced end to end |
-| [Repository map](docs/codebase/STRUCTURE.md) | What each directory owns and where to start for common changes |
-| [Technology stack](docs/codebase/STACK.md) | Versions, dependencies, and what is actually selected at runtime |
-| [Conventions](docs/codebase/CONVENTIONS.md) | Patterns in use, and which checks CI enforces |
-| [Integrations](docs/codebase/INTEGRATIONS.md) | External systems, how each is enabled, timeouts and failure behavior |
-| [Testing](docs/codebase/TESTING.md) | Running the suites as CI does, gated tests, coverage by behavior |
-| [Known concerns](docs/codebase/CONCERNS.md) | Defects, accepted limits, and where documents and code disagree |
+```
+oniworks/
+├── cmd/oni/          CLI (oni new, oni serve, oni make:*, oni migrate, ...)
+├── framework/
+│   ├── app/          Application bootstrap & IoC container
+│   ├── http/         Router, context, middleware, validation binding
+│   ├── routing/      Route groups, named routes, trie-based dispatch
+│   ├── database/     Query builder, NULL-safe scanner, eager loading
+│   ├── migrations/   Schema migration engine (Up/Down, batch rollback)
+│   ├── seeder/       Database seeders
+│   ├── auth/         JWT, sessions, bcrypt, CSRF, per-request auth
+│   ├── roles/        RBAC — roles & permissions with wildcard support
+│   ├── realtime/     Oni Socket — WebSocket hub, channels, presence
+│   ├── memory/       Oni Memory — distributed KV + pub/sub + TTL
+│   ├── queue/        Job queue (memory, Oni Memory + Redis drivers, exponential backoff)
+│   ├── scheduler/    Cron-style task scheduler (robfig/cron)
+│   ├── mail/         SMTP mailer with template support
+│   ├── storage/      File storage (local + S3-compatible)
+│   ├── validation/   Struct-tag validation with custom rules
+│   ├── config/       .env + YAML config
+│   ├── secrets/      AES-256-GCM encrypted secrets
+│   ├── logging/      Structured logger (slog)
+│   ├── errors/       Rich debug pages (dev) / clean JSON (prod)
+│   ├── health/       Health check endpoints
+│   ├── metrics/      Prometheus metrics
+│   ├── admin/        Auto-generated CRUD admin panel
+│   ├── deploy/       Caddy integration + auto TLS
+│   ├── backup/       Database backup & restore
+│   └── frontend/     Vite manifest loader + TypeScript type generator
+├── testing/
+│   ├── stress/       Load test suite (HTTP, Memory, PostgreSQL, WebSocket)
+│   └── onigram/      Integration test application
+├── client/           Oni Socket TypeScript client (@oniworks/socket)
+├── stubs/            Code generation templates
+├── examples/         Example applications
+└── docs/             Guides and the codebase handbook
+```
+
+</details>
 
 > 📖 Full documentation site — coming soon at **oniworks.dev**
-
----
-
-## OniMail — On Hold
-
-OniMail is a self-hosted, Gmail-style private email platform built on top of OniWorks. It is **on hold**: finishing the framework comes first. It lives outside this repository and will be released as a **separate package** when work resumes.
-
-> ⏸️ **Paused** — a prototype has working core SMTP/IMAP/webmail, but several production features (admin UI, S3 storage, auto-TLS, quota enforcement) were not finished.
-
-**What it is meant to include:**
-- Full SMTP + IMAP4rev2 server
-- Gmail-quality webmail (TypeScript + Tailwind)
-- Real-time inbox via Oni Socket
-- DKIM / SPF / DMARC authentication
-- Marketing campaigns with open/click tracking
-
-Follow this repo for updates.
 
 ---
 
@@ -482,6 +534,16 @@ concurrency under load, multi-node behavior, hot-path performance) — every fix
 with a regression test. 32 test packages, a live-Postgres integration suite, a two-node
 realtime integration test, and CI running the race detector, a three-process chaos test of
 the cluster, a perf-regression gate, a stress smoke, and a coverage ratchet.
+
+**Still open**
+
+- [ ] Mail verified end to end against a real SMTP server
+- [ ] Hosted documentation site (oniworks.dev)
+- [ ] OniMail package (on hold until the framework is finished)
+- [ ] OAuth / social login, 2FA, image processing (post-1.0)
+
+<details>
+<summary><b>What is done</b></summary>
 
 - [x] Core HTTP layer + radix-tree router (zero-alloc dispatch)
 - [x] Query builder — NULL-safe scanner, eager loading, upsert, aggregates, chunking, cursor pagination
@@ -505,17 +567,11 @@ the cluster, a perf-regression gate, a stress smoke, and a coverage ratchet.
 - [x] `v1.0.0` tagged — CI fully green (race detector, live Postgres, perf gate, stress)
 - [x] Audit pass 3 — ~65 fixes: login cookie, gossip auth, proxy IP spoofing, Redis queue
       poison jobs, multi-node scheduler/presence/broadcast, validation, admin, migration lock
-- [ ] Mail verified end to end against a real SMTP server
-- [ ] Hosted documentation site (oniworks.dev)
-- [ ] OniMail package (on hold until the framework is finished)
-- [ ] OAuth / social login, 2FA, image processing (post-1.0)
 
-See [ROADMAP.md](ROADMAP.md) for the current state, what is next and the milestone history,
-[docs/codebase/CONCERNS.md](docs/codebase/CONCERNS.md) for known defects and limits, and
-[CHANGELOG.md](CHANGELOG.md) for the full list of changes — including **breaking changes** if you're upgrading from
-an earlier checkout.
+</details>
 
-### Upgrading from v1.0.0
+<details>
+<summary><b>Upgrading from v1.0.0</b> — behavior changes on <code>main</code></summary>
 
 Audit pass 3 changes behavior in a few places:
 
@@ -538,9 +594,29 @@ Audit pass 3 changes behavior in a few places:
 - **CLI** — `oni key:generate` refuses to replace an existing `APP_KEY` without `--force`;
   `oni make:*` refuses to overwrite files.
 
+</details>
+
+See [ROADMAP.md](ROADMAP.md) for the current state, what is next and the milestone history,
+[docs/codebase/CONCERNS.md](docs/codebase/CONCERNS.md) for known defects and limits, and
+[CHANGELOG.md](CHANGELOG.md) for the full list of changes — including **breaking changes** if you're upgrading from
+an earlier checkout.
+
+### OniMail — on hold
+
+OniMail is a self-hosted, Gmail-style private email platform built on top of OniWorks. It is **on hold**: finishing the framework comes first. It lives outside this repository and will be released as a **separate package** when work resumes.
+
+> ⏸️ **Paused** — a prototype has working core SMTP/IMAP/webmail, but several production features (admin UI, S3 storage, auto-TLS, quota enforcement) were not finished.
+
+**What it is meant to include:**
+- Full SMTP + IMAP4rev2 server
+- Gmail-quality webmail (TypeScript + Tailwind)
+- Real-time inbox via Oni Socket
+- DKIM / SPF / DMARC authentication
+- Marketing campaigns with open/click tracking
+
 ---
 
-## <img src="modernreadme-assets/workflow.svg" width="24" height="24" alt=""> Contributing
+## Contributing
 
 ```bash
 git clone https://github.com/onipixel/oniworks
@@ -559,6 +635,10 @@ covers the workflow.
 
 ---
 
-## <img src="modernreadme-assets/license.svg" width="24" height="24" alt=""> License
+## License
 
 MIT — see [LICENSE](LICENSE).
+
+<div align="center">
+<sub>Built by <a href="https://github.com/onipixel">OniPixel</a> · <a href="https://github.com/onipixel/oniworks">github.com/onipixel/oniworks</a></sub>
+</div>

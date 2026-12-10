@@ -4,99 +4,78 @@
 :root{color-scheme:light dark;--paper:#f2efdf;--ink:#181816;--sub:#47473d;--rule:#a6a494;--mark:#ecfa21}
 @media(prefers-color-scheme:dark){:root{--paper:#20201e;--ink:#f0eddf;--sub:#cfccbd;--rule:#69695f}}
 *{box-sizing:border-box}body{margin:0 auto;max-width:78rem;padding:clamp(1rem,4vw,3.3rem);background:var(--paper);color:var(--ink);font:1rem/1.52 Arial,sans-serif}.mast,nav,code{font-family:ui-monospace,monospace}.mast{display:flex;justify-content:space-between;border-block:1px solid var(--ink);padding:.4rem 0;text-transform:uppercase;font-size:.78rem;letter-spacing:.09em}.intro{display:grid;grid-template-columns:3fr 2fr;align-items:end;gap:1.5rem;padding:1.4rem 0}h1,h2{font-family:Impact,"Arial Black","DejaVu Sans",sans-serif;font-weight:1000;text-transform:uppercase;letter-spacing:-.02em;word-spacing:.12em;line-height:.94}h1{font-size:clamp(3.4rem,9vw,8rem);margin:0;overflow-wrap:anywhere}.lead{margin:0;padding:.25rem 0 .25rem 1rem;border-left:1px solid var(--ink);max-width:36ch;font-size:clamp(1rem,1.7vw,1.4rem);line-height:1.22}.wave{width:100%;height:auto;display:block}nav{display:flex;border-block:1px solid var(--ink);margin:1.25rem 0 0;flex-wrap:wrap;counter-reset:link}nav a{padding:.65rem 1rem .65rem 0;margin-right:1rem;font-size:.82rem;counter-increment:link}nav a:before{content:counter(link,decimal-leading-zero) " / ";font-weight:bold}a{color:inherit;text-underline-offset:3px}a:hover,a:focus-visible{background:var(--mark);color:#12120f}article{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-left:calc(-1.6rem - 1px);clip-path:inset(0 0 0 calc(1.6rem + 1px));counter-reset:section}section{padding:1.6rem 1.6rem 1.8rem;border-left:1px solid var(--rule);border-bottom:1px solid var(--rule);min-width:0;overflow-wrap:break-word;counter-increment:section}section.wide{grid-column:1/-1}section.wide:not(:first-child){border-top:1px solid var(--rule);margin-top:-1px}section>:last-child{margin-bottom:0}h2{display:flex;gap:.55rem;align-items:center;font-size:clamp(1.65rem,2.9vw,2.6rem);margin:0 0 .85rem}h2:before{content:counter(section,decimal-leading-zero);font-size:.68em;padding:.22em;background:var(--mark);color:#131311}h2 img{width:1.15rem;height:1.15rem;order:2;margin-left:auto}p{max-width:64ch}pre{background:#191918;color:#f2f1db;border-left:5px solid var(--mark);padding:1rem;overflow:auto;line-height:1.5}code{font-size:.88em}:not(pre)>code{padding:.1em .3em;border:1px solid var(--rule)}img{max-width:100%;height:auto}h3{font:700 .95rem/1.3 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.06em;margin:1.5rem 0 .5rem}ul,ol{max-width:64ch;padding-left:1.3rem}li{margin:.25rem 0}blockquote{margin:1rem 0;padding:.1rem 0 .1rem 1rem;border-left:5px solid var(--mark);color:var(--sub)}table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse}th,td{border:1px solid var(--rule);padding:.4rem .65rem;text-align:left;vertical-align:top}th{font:700 .78rem/1.3 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.06em}hr{border:0;border-top:1px solid var(--rule);margin:1.5rem 0}summary{cursor:pointer;font-family:ui-monospace,monospace}@media(max-width:680px){.intro,article{display:block}article{margin-left:0;clip-path:none}.lead{margin:1rem 0 0}.mast{font-size:.65rem}section{border-left:0;padding:1.3rem 0}nav a{margin-right:.3rem}}@media print{nav{display:none}}
-</style></head><body><header><div class="mast"><span>Repository manual</span><span>OniWorks</span></div><div class="intro"><h1>OniWorks</h1><p class="lead">OniWorks is a batteries-included Go web framework, inspired by Laravel, that thinks in realtime: built for live, connected applications.</p></div><picture><source media="(prefers-color-scheme: dark)" srcset="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjAwIDMxMCI+PGRlZnM+PHBhdHRlcm4gaWQ9ImciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgcGF0dGVyblVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHBhdGggZD0iTTI0IDBIMFYyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNzc3NTY0IiBzdHJva2Utb3BhY2l0eT0iLjM1Ii8+PC9wYXR0ZXJuPjwvZGVmcz48cmVjdCB3aWR0aD0iMTIwMCIgaGVpZ2h0PSIzMTAiIGZpbGw9IiMyMDIwMWUiLz48cGF0aCBkPSJNMzAgMzVIMTE3ME0zMCAyNzdIMTE3ME02NTUgMzVWMjc3IiBzdHJva2U9IiNlZGVhZGEiLz48cmVjdCB4PSI2ODAiIHk9IjQ1IiB3aWR0aD0iNDY1IiBoZWlnaHQ9IjIyMCIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik03MjAgMTkxbDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjMjAyMDFlIiBzdHJva2U9IiNlZGVhZGEiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik03MjAgMTczbDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjMjAyMDFlIiBzdHJva2U9IiNlZGVhZGEiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik03MjAgMTU1bDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjMjAyMDFlIiBzdHJva2U9IiNlZGVhZGEiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik03MjAgMTM3bDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjMjAyMDFlIiBzdHJva2U9IiNlZGVhZGEiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik03MjAgMTE5bDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjZWJmYTIxIiBzdHJva2U9IiMxNTE1MTIiIHN0cm9rZS13aWR0aD0iMyIvPjxnIHN0cm9rZT0iIzE1MTUxMiIgc3Ryb2tlLXdpZHRoPSI0Ij48cGF0aCBkPSJNODE1IDk2bDkyIDM2LjgiLz48cGF0aCBkPSJNODI5IDEwMmw2OSAyNy42Ii8+PHBhdGggZD0iTTg0MyAxMDhsODIgMzIuOCIvPjxwYXRoIGQ9Ik04NTcgMTE0bDUxIDIwLjQiLz48L2c+PHJlY3QgeD0iMzgiIHk9IjE0NCIgd2lkdGg9IjU0NSIgaGVpZ2h0PSIxMDUiIGZpbGw9IiNlYmZhMjEiLz48ZyBmb250LWZhbWlseT0iSW1wYWN0LEFyaWFsIEJsYWNrLERlamFWdSBTYW5zLHNhbnMtc2VyaWYiIGZvbnQtd2VpZ2h0PSI5MDAiIGZvbnQtc2l6ZT0iMTA5Ij48dGV4dCB4PSIzNiIgeT0iMTM4IiBmaWxsPSIjZWRlYWRhIiB0ZXh0TGVuZ3RoPSI1MjAiIGxlbmd0aEFkanVzdD0ic3BhY2luZ0FuZEdseXBocyI+VEhJTksgSU48L3RleHQ+PHRleHQgeD0iNDQiIHk9IjIzNSIgZmlsbD0iIzE1MTUxMiIgdGV4dExlbmd0aD0iNTMwIiBsZW5ndGhBZGp1c3Q9InNwYWNpbmdBbmRHbHlwaHMiPlJFQUxUSU1FLjwvdGV4dD48L2c+PGcgZm9udC1mYW1pbHk9Im1vbm9zcGFjZSIgZm9udC1zaXplPSIxMyIgZmlsbD0iI2VkZWFkYSI+PHRleHQgeD0iMzAiIHk9IjIyIj5PTklXT1JLUyAvIFJFUE9TSVRPUlkgTUFOVUFMPC90ZXh0Pjx0ZXh0IHg9IjY4MCIgeT0iMjIiPkdPIFdFQiBGUkFNRVdPUks8L3RleHQ+PHRleHQgeD0iMzAiIHk9IjMwMCI+R08gMS4yNSs8L3RleHQ+PHRleHQgeD0iMTE3MCIgeT0iMzAwIiB0ZXh0LWFuY2hvcj0iZW5kIj5GSUcuIDAxPC90ZXh0PjwvZz48L3N2Zz4NCg=="><img class="wave" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjAwIDMxMCI+PGRlZnM+PHBhdHRlcm4gaWQ9ImciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgcGF0dGVyblVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHBhdGggZD0iTTI0IDBIMFYyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNzc3NTY0IiBzdHJva2Utb3BhY2l0eT0iLjM1Ii8+PC9wYXR0ZXJuPjwvZGVmcz48cmVjdCB3aWR0aD0iMTIwMCIgaGVpZ2h0PSIzMTAiIGZpbGw9IiNmMmVmZGYiLz48cGF0aCBkPSJNMzAgMzVIMTE3ME0zMCAyNzdIMTE3ME02NTUgMzVWMjc3IiBzdHJva2U9IiMxOTE5MTciLz48cmVjdCB4PSI2ODAiIHk9IjQ1IiB3aWR0aD0iNDY1IiBoZWlnaHQ9IjIyMCIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik03MjAgMTkxbDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjZjJlZmRmIiBzdHJva2U9IiMxNTE1MTIiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik03MjAgMTczbDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjZjJlZmRmIiBzdHJva2U9IiMxNTE1MTIiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik03MjAgMTU1bDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjZjJlZmRmIiBzdHJva2U9IiMxNTE1MTIiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik03MjAgMTM3bDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjZjJlZmRmIiBzdHJva2U9IiMxNTE1MTIiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik03MjAgMTE5bDE2MCAtNzggMTkwIDc1IC0xNjAgODR6IiBmaWxsPSIjZWJmYTIxIiBzdHJva2U9IiMxNTE1MTIiIHN0cm9rZS13aWR0aD0iMyIvPjxnIHN0cm9rZT0iIzE1MTUxMiIgc3Ryb2tlLXdpZHRoPSI0Ij48cGF0aCBkPSJNODE1IDk2bDkyIDM2LjgiLz48cGF0aCBkPSJNODI5IDEwMmw2OSAyNy42Ii8+PHBhdGggZD0iTTg0MyAxMDhsODIgMzIuOCIvPjxwYXRoIGQ9Ik04NTcgMTE0bDUxIDIwLjQiLz48L2c+PHJlY3QgeD0iMzgiIHk9IjE0NCIgd2lkdGg9IjU0NSIgaGVpZ2h0PSIxMDUiIGZpbGw9IiNlYmZhMjEiLz48ZyBmb250LWZhbWlseT0iSW1wYWN0LEFyaWFsIEJsYWNrLERlamFWdSBTYW5zLHNhbnMtc2VyaWYiIGZvbnQtd2VpZ2h0PSI5MDAiIGZvbnQtc2l6ZT0iMTA5Ij48dGV4dCB4PSIzNiIgeT0iMTM4IiBmaWxsPSIjMTkxOTE3IiB0ZXh0TGVuZ3RoPSI1MjAiIGxlbmd0aEFkanVzdD0ic3BhY2luZ0FuZEdseXBocyI+VEhJTksgSU48L3RleHQ+PHRleHQgeD0iNDQiIHk9IjIzNSIgZmlsbD0iIzE1MTUxMiIgdGV4dExlbmd0aD0iNTMwIiBsZW5ndGhBZGp1c3Q9InNwYWNpbmdBbmRHbHlwaHMiPlJFQUxUSU1FLjwvdGV4dD48L2c+PGcgZm9udC1mYW1pbHk9Im1vbm9zcGFjZSIgZm9udC1zaXplPSIxMyIgZmlsbD0iIzE5MTkxNyI+PHRleHQgeD0iMzAiIHk9IjIyIj5PTklXT1JLUyAvIFJFUE9TSVRPUlkgTUFOVUFMPC90ZXh0Pjx0ZXh0IHg9IjY4MCIgeT0iMjIiPkdPIFdFQiBGUkFNRVdPUks8L3RleHQ+PHRleHQgeD0iMzAiIHk9IjMwMCI+R08gMS4yNSs8L3RleHQ+PHRleHQgeD0iMTE3MCIgeT0iMzAwIiB0ZXh0LWFuY2hvcj0iZW5kIj5GSUcuIDAxPC90ZXh0PjwvZz48L3N2Zz4NCg==" width="1200" height="310" alt=""></picture></header><main><nav aria-label="Contents"><a href="#why-oniworks">Why OniWorks?</a><a href="#quick-start">Quick Start</a><a href="#hello-world">Hello World</a><a href="#realtime-in-20-lines">Realtime in 20 lines</a><a href="#architecture">Architecture</a><a href="#core-concepts">Core Concepts</a><a href="#performance">Performance</a><a href="#cli">CLI</a><a href="#documentation">Documentation</a><a href="#onimail-on-hold">OniMail — On Hold</a><a href="#status">Status</a><a href="#contributing">Contributing</a><a href="#license">License</a></nav><article><section class="wide" id="overview"><p>Go 1.25+ · MIT License · v1.0.0 · PostgreSQL</p>
-<p>It provides a full MVC stack, a type-safe query builder, authentication, WebSockets, a distributed in-memory store, queues, a scheduler, and a Vite+TypeScript frontend layer — all with a single import.</p>
-<pre><code>event → socket → memory → broadcast → UI
-                    ↓
-             persist → PostgreSQL (when needed)
-</code></pre>
-<p><strong>Repository:</strong> <a href="https://github.com/onipixel/oniworks">github.com/onipixel/oniworks</a> · Maintained by <strong><a href="https://github.com/onipixel">OniPixel</a></strong></p></section><section class="wide" id="why-oniworks"><h2>Why OniWorks?</h2><p>Most Go web libraries give you routing and leave the rest to you. OniWorks gives you the whole stack:</p>
+</style></head><body><header><div class="mast"><span>Repository manual</span><span>OniWorks</span></div><div class="intro"><h1>OniWorks</h1><p class="lead">OniWorks is a batteries-included Go web framework, inspired by Laravel, built for live, connected applications.</p></div><picture><source media="(prefers-color-scheme: dark)" srcset="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjAwIDQ0MCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJPbmlXb3JrczogdGhlIEdvIGZyYW1ld29yayB0aGF0IHRoaW5rcyBpbiByZWFsdGltZSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzE1MTIxZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzBjMGExMiIvPjwvbGluZWFyR3JhZGllbnQ+PHJhZGlhbEdyYWRpZW50IGlkPSJnbG93IiBjeD0iMSIgY3k9IjAiIHI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzhiNWNmNiIgc3RvcC1vcGFjaXR5PSIuMjgiLz48c3RvcCBvZmZzZXQ9Ii42IiBzdG9wLWNvbG9yPSIjOGI1Y2Y2IiBzdG9wLW9wYWNpdHk9IjAiLz48L3JhZGlhbEdyYWRpZW50PjxtYXJrZXIgaWQ9ImEiIHZpZXdCb3g9IjAgMCAxMCAxMCIgcmVmWD0iOCIgcmVmWT0iNSIgbWFya2VyV2lkdGg9IjciIG1hcmtlckhlaWdodD0iNyIgb3JpZW50PSJhdXRvLXN0YXJ0LXJldmVyc2UiPjxwYXRoIGQ9Ik0xIDFMOSA1TDEgOSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjN2M1Y2YwIiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9tYXJrZXI+PGNsaXBQYXRoIGlkPSJyIj48cmVjdCB4PSIxIiB5PSIxIiB3aWR0aD0iMTE5OCIgaGVpZ2h0PSI0MzgiIHJ4PSIyNCIvPjwvY2xpcFBhdGg+PC9kZWZzPjxyZWN0IHg9IjEiIHk9IjEiIHdpZHRoPSIxMTk4IiBoZWlnaHQ9IjQzOCIgcng9IjI0IiBmaWxsPSJ1cmwoI2JnKSIgc3Ryb2tlPSIjMmMyNTQ1IiBzdHJva2Utd2lkdGg9IjIiLz48ZyBjbGlwLXBhdGg9InVybCgjcikiPjxyZWN0IHg9IjUwMCIgeT0iMCIgd2lkdGg9IjcwMCIgaGVpZ2h0PSI0NDAiIGZpbGw9InVybCgjZ2xvdykiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNjAgNTApIHNjYWxlKDMuNCkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhiNWNmNiIgc3Ryb2tlLXdpZHRoPSIyLjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBhdGggZD0iTTEzIDEwVjNMNCAxNGg3djdsOS0xMWgtN3oiLz48L2c+PHRleHQgeD0iMTUyIiB5PSIxMjAiIGZvbnQtZmFtaWx5PSItYXBwbGUtc3lzdGVtLEJsaW5rTWFjU3lzdGVtRm9udCwnU2Vnb2UgVUknLEhlbHZldGljYSxBcmlhbCxzYW5zLXNlcmlmIiBmb250LXNpemU9Ijg0IiBmb250LXdlaWdodD0iODAwIiBsZXR0ZXItc3BhY2luZz0iLTIiIGZpbGw9IiNmNGYyZmYiPk9uaVdvcmtzPC90ZXh0Pjx0ZXh0IHg9IjY2IiB5PSIxODYiIGZvbnQtZmFtaWx5PSItYXBwbGUtc3lzdGVtLEJsaW5rTWFjU3lzdGVtRm9udCwnU2Vnb2UgVUknLEhlbHZldGljYSxBcmlhbCxzYW5zLXNlcmlmIiBmb250LXNpemU9IjMxIiBmb250LXdlaWdodD0iNTAwIiBmaWxsPSIjYjRhZWNiIj5UaGUgR28gZnJhbWV3b3JrIHRoYXQgdGhpbmtzIGluIDx0c3BhbiBmaWxsPSIjYTc4YmZhIiBmb250LXdlaWdodD0iNzAwIj5yZWFsdGltZTwvdHNwYW4+LjwvdGV4dD48cmVjdCB4PSI2NC4wIiB5PSIyNDgiIHdpZHRoPSIxNzYiIGhlaWdodD0iNTgiIHJ4PSIyOS4wIiBmaWxsPSIjMWQxODMwIiBzdHJva2U9IiM0YzNkODYiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9IjE1Mi4wIiB5PSIyODQuMCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9InVpLW1vbm9zcGFjZSxTRk1vbm8tUmVndWxhcixNZW5sbyxDb25zb2xhcywnTGliZXJhdGlvbiBNb25vJyxtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMjAiIGZvbnQtd2VpZ2h0PSI3MDAiIGxldHRlci1zcGFjaW5nPSIyLjUiIGZpbGw9IiNkZGQ2ZmUiPkVWRU5UPC90ZXh0PjxwYXRoIGQ9Ik0yNTAuMCAyNzcuMEgyNzguMCIgc3Ryb2tlPSIjN2M1Y2YwIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBtYXJrZXItZW5kPSJ1cmwoI2EpIi8+PHJlY3QgeD0iMjg4LjAiIHk9IjI0OCIgd2lkdGg9IjE3NiIgaGVpZ2h0PSI1OCIgcng9IjI5LjAiIGZpbGw9IiMxZDE4MzAiIHN0cm9rZT0iIzRjM2Q4NiIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMzc2LjAiIHk9IjI4NC4wIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0idWktbW9ub3NwYWNlLFNGTW9uby1SZWd1bGFyLE1lbmxvLENvbnNvbGFzLCdMaWJlcmF0aW9uIE1vbm8nLG1vbm9zcGFjZSIgZm9udC1zaXplPSIyMCIgZm9udC13ZWlnaHQ9IjcwMCIgbGV0dGVyLXNwYWNpbmc9IjIuNSIgZmlsbD0iI2RkZDZmZSI+U09DS0VUPC90ZXh0PjxwYXRoIGQ9Ik00NzQuMCAyNzcuMEg1MDIuMCIgc3Ryb2tlPSIjN2M1Y2YwIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBtYXJrZXItZW5kPSJ1cmwoI2EpIi8+PHJlY3QgeD0iNTEyLjAiIHk9IjI0OCIgd2lkdGg9IjE3NiIgaGVpZ2h0PSI1OCIgcng9IjI5LjAiIGZpbGw9IiM4YjVjZjYiIHN0cm9rZT0iIzhiNWNmNiIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iNjAwLjAiIHk9IjI4NC4wIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0idWktbW9ub3NwYWNlLFNGTW9uby1SZWd1bGFyLE1lbmxvLENvbnNvbGFzLCdMaWJlcmF0aW9uIE1vbm8nLG1vbm9zcGFjZSIgZm9udC1zaXplPSIyMCIgZm9udC13ZWlnaHQ9IjcwMCIgbGV0dGVyLXNwYWNpbmc9IjIuNSIgZmlsbD0iI2ZmZmZmZiI+TUVNT1JZPC90ZXh0PjxwYXRoIGQ9Ik02OTguMCAyNzcuMEg3MjYuMCIgc3Ryb2tlPSIjN2M1Y2YwIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBtYXJrZXItZW5kPSJ1cmwoI2EpIi8+PHJlY3QgeD0iNzM2LjAiIHk9IjI0OCIgd2lkdGg9IjE3NiIgaGVpZ2h0PSI1OCIgcng9IjI5LjAiIGZpbGw9IiMxZDE4MzAiIHN0cm9rZT0iIzRjM2Q4NiIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iODI0LjAiIHk9IjI4NC4wIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0idWktbW9ub3NwYWNlLFNGTW9uby1SZWd1bGFyLE1lbmxvLENvbnNvbGFzLCdMaWJlcmF0aW9uIE1vbm8nLG1vbm9zcGFjZSIgZm9udC1zaXplPSIyMCIgZm9udC13ZWlnaHQ9IjcwMCIgbGV0dGVyLXNwYWNpbmc9IjIuNSIgZmlsbD0iI2RkZDZmZSI+QlJPQURDQVNUPC90ZXh0PjxwYXRoIGQ9Ik05MjIuMCAyNzcuMEg5NTAuMCIgc3Ryb2tlPSIjN2M1Y2YwIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBtYXJrZXItZW5kPSJ1cmwoI2EpIi8+PHJlY3QgeD0iOTYwLjAiIHk9IjI0OCIgd2lkdGg9IjE3NiIgaGVpZ2h0PSI1OCIgcng9IjI5LjAiIGZpbGw9IiMxZDE4MzAiIHN0cm9rZT0iIzRjM2Q4NiIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMTA0OC4wIiB5PSIyODQuMCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9InVpLW1vbm9zcGFjZSxTRk1vbm8tUmVndWxhcixNZW5sbyxDb25zb2xhcywnTGliZXJhdGlvbiBNb25vJyxtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMjAiIGZvbnQtd2VpZ2h0PSI3MDAiIGxldHRlci1zcGFjaW5nPSIyLjUiIGZpbGw9IiNkZGQ2ZmUiPlVJPC90ZXh0PjxwYXRoIGQ9Ik02MDAuMCAzMTRWMzUwIiBzdHJva2U9IiM3YzVjZjAiIHN0cm9rZS13aWR0aD0iMi40IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1kYXNoYXJyYXk9IjIgNyIgbWFya2VyLWVuZD0idXJsKCNhKSIvPjxyZWN0IHg9IjM3NC4wIiB5PSIzNjIiIHdpZHRoPSI0NTIiIGhlaWdodD0iNTAiIHJ4PSIyNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNGMzZDg2IiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1kYXNoYXJyYXk9IjcgNiIvPjx0ZXh0IHg9IjYwMC4wIiB5PSIzOTQiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtZmFtaWx5PSJ1aS1tb25vc3BhY2UsU0ZNb25vLVJlZ3VsYXIsTWVubG8sQ29uc29sYXMsJ0xpYmVyYXRpb24gTW9ubycsbW9ub3NwYWNlIiBmb250LXNpemU9IjE4IiBmaWxsPSIjOGY4OGE4Ij5wZXJzaXN0ICYjODU5NDsgUG9zdGdyZVNRTCA8dHNwYW4gZm9udC1zdHlsZT0iaXRhbGljIj4od2hlbiBuZWVkZWQpPC90c3Bhbj48L3RleHQ+PC9zdmc+Cg=="><img class="wave" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjAwIDQ0MCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJPbmlXb3JrczogdGhlIEdvIGZyYW1ld29yayB0aGF0IHRoaW5rcyBpbiByZWFsdGltZSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2YzZWZmZiIvPjwvbGluZWFyR3JhZGllbnQ+PHJhZGlhbEdyYWRpZW50IGlkPSJnbG93IiBjeD0iMSIgY3k9IjAiIHI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzhiNWNmNiIgc3RvcC1vcGFjaXR5PSIuMjAiLz48c3RvcCBvZmZzZXQ9Ii42IiBzdG9wLWNvbG9yPSIjOGI1Y2Y2IiBzdG9wLW9wYWNpdHk9IjAiLz48L3JhZGlhbEdyYWRpZW50PjxtYXJrZXIgaWQ9ImEiIHZpZXdCb3g9IjAgMCAxMCAxMCIgcmVmWD0iOCIgcmVmWT0iNSIgbWFya2VyV2lkdGg9IjciIG1hcmtlckhlaWdodD0iNyIgb3JpZW50PSJhdXRvLXN0YXJ0LXJldmVyc2UiPjxwYXRoIGQ9Ik0xIDFMOSA1TDEgOSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjYTc4YmZhIiBzdHJva2Utd2lkdGg9IjEuOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9tYXJrZXI+PGNsaXBQYXRoIGlkPSJyIj48cmVjdCB4PSIxIiB5PSIxIiB3aWR0aD0iMTE5OCIgaGVpZ2h0PSI0MzgiIHJ4PSIyNCIvPjwvY2xpcFBhdGg+PC9kZWZzPjxyZWN0IHg9IjEiIHk9IjEiIHdpZHRoPSIxMTk4IiBoZWlnaHQ9IjQzOCIgcng9IjI0IiBmaWxsPSJ1cmwoI2JnKSIgc3Ryb2tlPSIjZGRkNmZlIiBzdHJva2Utd2lkdGg9IjIiLz48ZyBjbGlwLXBhdGg9InVybCgjcikiPjxyZWN0IHg9IjUwMCIgeT0iMCIgd2lkdGg9IjcwMCIgaGVpZ2h0PSI0NDAiIGZpbGw9InVybCgjZ2xvdykiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNjAgNTApIHNjYWxlKDMuNCkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhiNWNmNiIgc3Ryb2tlLXdpZHRoPSIyLjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBhdGggZD0iTTEzIDEwVjNMNCAxNGg3djdsOS0xMWgtN3oiLz48L2c+PHRleHQgeD0iMTUyIiB5PSIxMjAiIGZvbnQtZmFtaWx5PSItYXBwbGUtc3lzdGVtLEJsaW5rTWFjU3lzdGVtRm9udCwnU2Vnb2UgVUknLEhlbHZldGljYSxBcmlhbCxzYW5zLXNlcmlmIiBmb250LXNpemU9Ijg0IiBmb250LXdlaWdodD0iODAwIiBsZXR0ZXItc3BhY2luZz0iLTIiIGZpbGw9IiMxYjE3MzAiPk9uaVdvcmtzPC90ZXh0Pjx0ZXh0IHg9IjY2IiB5PSIxODYiIGZvbnQtZmFtaWx5PSItYXBwbGUtc3lzdGVtLEJsaW5rTWFjU3lzdGVtRm9udCwnU2Vnb2UgVUknLEhlbHZldGljYSxBcmlhbCxzYW5zLXNlcmlmIiBmb250LXNpemU9IjMxIiBmb250LXdlaWdodD0iNTAwIiBmaWxsPSIjNTc1MjZiIj5UaGUgR28gZnJhbWV3b3JrIHRoYXQgdGhpbmtzIGluIDx0c3BhbiBmaWxsPSIjN2MzYWVkIiBmb250LXdlaWdodD0iNzAwIj5yZWFsdGltZTwvdHNwYW4+LjwvdGV4dD48cmVjdCB4PSI2NC4wIiB5PSIyNDgiIHdpZHRoPSIxNzYiIGhlaWdodD0iNTgiIHJ4PSIyOS4wIiBmaWxsPSIjZjFlY2ZmIiBzdHJva2U9IiNjNGI1ZmQiIHN0cm9rZS13aWR0aD0iMiIvPjx0ZXh0IHg9IjE1Mi4wIiB5PSIyODQuMCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9InVpLW1vbm9zcGFjZSxTRk1vbm8tUmVndWxhcixNZW5sbyxDb25zb2xhcywnTGliZXJhdGlvbiBNb25vJyxtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMjAiIGZvbnQtd2VpZ2h0PSI3MDAiIGxldHRlci1zcGFjaW5nPSIyLjUiIGZpbGw9IiMzYjJhN2EiPkVWRU5UPC90ZXh0PjxwYXRoIGQ9Ik0yNTAuMCAyNzcuMEgyNzguMCIgc3Ryb2tlPSIjYTc4YmZhIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBtYXJrZXItZW5kPSJ1cmwoI2EpIi8+PHJlY3QgeD0iMjg4LjAiIHk9IjI0OCIgd2lkdGg9IjE3NiIgaGVpZ2h0PSI1OCIgcng9IjI5LjAiIGZpbGw9IiNmMWVjZmYiIHN0cm9rZT0iI2M0YjVmZCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMzc2LjAiIHk9IjI4NC4wIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0idWktbW9ub3NwYWNlLFNGTW9uby1SZWd1bGFyLE1lbmxvLENvbnNvbGFzLCdMaWJlcmF0aW9uIE1vbm8nLG1vbm9zcGFjZSIgZm9udC1zaXplPSIyMCIgZm9udC13ZWlnaHQ9IjcwMCIgbGV0dGVyLXNwYWNpbmc9IjIuNSIgZmlsbD0iIzNiMmE3YSI+U09DS0VUPC90ZXh0PjxwYXRoIGQ9Ik00NzQuMCAyNzcuMEg1MDIuMCIgc3Ryb2tlPSIjYTc4YmZhIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBtYXJrZXItZW5kPSJ1cmwoI2EpIi8+PHJlY3QgeD0iNTEyLjAiIHk9IjI0OCIgd2lkdGg9IjE3NiIgaGVpZ2h0PSI1OCIgcng9IjI5LjAiIGZpbGw9IiM4YjVjZjYiIHN0cm9rZT0iIzhiNWNmNiIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iNjAwLjAiIHk9IjI4NC4wIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0idWktbW9ub3NwYWNlLFNGTW9uby1SZWd1bGFyLE1lbmxvLENvbnNvbGFzLCdMaWJlcmF0aW9uIE1vbm8nLG1vbm9zcGFjZSIgZm9udC1zaXplPSIyMCIgZm9udC13ZWlnaHQ9IjcwMCIgbGV0dGVyLXNwYWNpbmc9IjIuNSIgZmlsbD0iI2ZmZmZmZiI+TUVNT1JZPC90ZXh0PjxwYXRoIGQ9Ik02OTguMCAyNzcuMEg3MjYuMCIgc3Ryb2tlPSIjYTc4YmZhIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBtYXJrZXItZW5kPSJ1cmwoI2EpIi8+PHJlY3QgeD0iNzM2LjAiIHk9IjI0OCIgd2lkdGg9IjE3NiIgaGVpZ2h0PSI1OCIgcng9IjI5LjAiIGZpbGw9IiNmMWVjZmYiIHN0cm9rZT0iI2M0YjVmZCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iODI0LjAiIHk9IjI4NC4wIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0idWktbW9ub3NwYWNlLFNGTW9uby1SZWd1bGFyLE1lbmxvLENvbnNvbGFzLCdMaWJlcmF0aW9uIE1vbm8nLG1vbm9zcGFjZSIgZm9udC1zaXplPSIyMCIgZm9udC13ZWlnaHQ9IjcwMCIgbGV0dGVyLXNwYWNpbmc9IjIuNSIgZmlsbD0iIzNiMmE3YSI+QlJPQURDQVNUPC90ZXh0PjxwYXRoIGQ9Ik05MjIuMCAyNzcuMEg5NTAuMCIgc3Ryb2tlPSIjYTc4YmZhIiBzdHJva2Utd2lkdGg9IjIuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBtYXJrZXItZW5kPSJ1cmwoI2EpIi8+PHJlY3QgeD0iOTYwLjAiIHk9IjI0OCIgd2lkdGg9IjE3NiIgaGVpZ2h0PSI1OCIgcng9IjI5LjAiIGZpbGw9IiNmMWVjZmYiIHN0cm9rZT0iI2M0YjVmZCIgc3Ryb2tlLXdpZHRoPSIyIi8+PHRleHQgeD0iMTA0OC4wIiB5PSIyODQuMCIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9InVpLW1vbm9zcGFjZSxTRk1vbm8tUmVndWxhcixNZW5sbyxDb25zb2xhcywnTGliZXJhdGlvbiBNb25vJyxtb25vc3BhY2UiIGZvbnQtc2l6ZT0iMjAiIGZvbnQtd2VpZ2h0PSI3MDAiIGxldHRlci1zcGFjaW5nPSIyLjUiIGZpbGw9IiMzYjJhN2EiPlVJPC90ZXh0PjxwYXRoIGQ9Ik02MDAuMCAzMTRWMzUwIiBzdHJva2U9IiNhNzhiZmEiIHN0cm9rZS13aWR0aD0iMi40IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1kYXNoYXJyYXk9IjIgNyIgbWFya2VyLWVuZD0idXJsKCNhKSIvPjxyZWN0IHg9IjM3NC4wIiB5PSIzNjIiIHdpZHRoPSI0NTIiIGhlaWdodD0iNTAiIHJ4PSIyNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjYzRiNWZkIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1kYXNoYXJyYXk9IjcgNiIvPjx0ZXh0IHg9IjYwMC4wIiB5PSIzOTQiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtZmFtaWx5PSJ1aS1tb25vc3BhY2UsU0ZNb25vLVJlZ3VsYXIsTWVubG8sQ29uc29sYXMsJ0xpYmVyYXRpb24gTW9ubycsbW9ub3NwYWNlIiBmb250LXNpemU9IjE4IiBmaWxsPSIjNmI2ODgwIj5wZXJzaXN0ICYjODU5NDsgUG9zdGdyZVNRTCA8dHNwYW4gZm9udC1zdHlsZT0iaXRhbGljIj4od2hlbiBuZWVkZWQpPC90c3Bhbj48L3RleHQ+PC9zdmc+Cg==" width="1200" height="440" alt="OniWorks: the Go framework that thinks in realtime. An event flows from socket to memory to broadcast to the UI, and is persisted to PostgreSQL when needed."></picture></header><main><nav aria-label="Contents"><a href="#features">Features</a><a href="#quick-start">Quick start</a><a href="#examples">Examples</a><a href="#a-closer-look">A closer look</a><a href="#performance">Performance</a><a href="#documentation">Documentation</a><a href="#status">Status</a><a href="#contributing">Contributing</a><a href="#license">License</a></nav><article><section class="wide" id="overview"><p>Routing, a query builder, auth, WebSockets, a distributed in-memory store, queues, a scheduler and a Vite + TypeScript frontend layer, in one module.</p><p>Go 1.25+ · MIT License · v1.0.0 · PostgreSQL</p></section><section class="wide" id="features"><h2>Features</h2><p>Most Go web libraries give you routing and leave the rest to you. OniWorks gives you the whole stack, and a single node needs no external services.</p>
 <table>
-<thead>
 <tr>
-<th>Feature</th>
-<th>Status</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>HTTP routing (radix tree, zero-alloc dispatch) + middleware</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Query builder (PostgreSQL + MySQL) — upsert, aggregates, chunking, cursor pagination</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Migrations + seeders</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Auth (JWT + sessions + CSRF + RBAC)</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Request validation (<code>c.Validate()</code>, custom messages)</td>
-<td>✅</td>
+<td>
+
+**HTTP & routing**
+
+Radix-tree router with zero-allocation dispatch, groups, named routes, middleware, and request validation with `c.Validate()`.
+
+</td>
+<td>
+
+**Data**
+
+Query builder for PostgreSQL and MySQL: eager loading, upserts, aggregates, chunking, cursor pagination, soft deletes. Migrations and seeders.
+
+</td>
+<td>
+
+**Auth**
+
+JWT and sessions, CSRF protection, role-based access control, session rotation on login and logout.
+
+</td>
 </tr>
 <tr>
-<td>WebSocket realtime (Oni Socket) — multi-node verified</td>
-<td>✅</td>
+<td>
+
+**Realtime — Oni Socket**
+
+WebSocket channels with presence, backpressure and reconnect/resume. Broadcasts cross nodes. Ships with a TypeScript client.
+
+</td>
+<td>
+
+**Oni Memory**
+
+Distributed key-value store with pub/sub and TTLs, synced by built-in gossip or Redis. Cluster locks, compare-and-swap and linearizable reads with no Redis.
+
+</td>
+<td>
+
+**Background work**
+
+At-least-once queue shared across nodes, a cron scheduler that runs each tick once per cluster, and sessions shared without a sticky load balancer.
+
+</td>
 </tr>
 <tr>
-<td>Distributed in-memory store (Oni Memory) — gossip or Redis sync</td>
-<td>✅</td>
+<td>
+
+**Frontend**
+
+Vite + TypeScript + Tailwind v4. Generates TypeScript types from Go structs and a typed API client from your routes.
+
+</td>
+<td>
+
+**Operations**
+
+`oni` CLI and code generators, an admin panel, Prometheus metrics, health checks, automatic TLS through Caddy, backups.
+
+</td>
+<td>
+
+**Files & mail**
+
+Local and S3-compatible storage. SMTP mail is implemented and unit-tested, but ⚠️ not yet verified against a real mail server.
+
+</td>
 </tr>
-<tr>
-<td>Cluster locks, compare-and-swap and linearizable reads — built in, no Redis</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Queue + background jobs (at-least-once; shared across nodes via Oni Memory, Redis optional)</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Scheduler / cron — one run per tick across nodes (<code>WithLock</code>)</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Sessions — Oni Memory driver shared across nodes (no sticky LB), Redis optional</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Mail / SMTP — implemented and unit-tested; not yet verified against a real mail server</td>
-<td>⚠️</td>
-</tr>
-<tr>
-<td>File storage (local + S3-compatible)</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Auto TLS via Caddy (Oni Deploy)</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>CLI code generator (<code>oni make:*</code>)</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Admin panel (auto-generated CRUD, CSRF-protected)</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Prometheus metrics + health checks</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>Vite + TypeScript + Tailwind v4</td>
-<td>✅</td>
-</tr>
-<tr>
-<td>TypeScript generation — types <strong>and</strong> a typed API client from your routes</td>
-<td>✅</td>
-</tr>
-</tbody>
-</table></section><section class="wide" id="quick-start"><h2><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iMCIgZmlsbD0iI2VjZmEyMSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQgNCkiIGQ9Ik0xMiAzdjEwbS01LTUgNSA1IDUtNSBNNCAxNXY1aDE2di01IiBmaWxsPSJub25lIiBzdHJva2U9IiMxNjE2MTMiIHN0cm9rZS13aWR0aD0iMS43IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4NCg==" width="24" height="24" alt="">Quick Start</h2><p>Requires Go 1.25 or later. <code>oni migrate</code> needs the PostgreSQL (or MySQL)
+</table></section><section class="wide" id="quick-start"><h2>Quick start</h2><p>Requires Go 1.25 or later. <code>oni migrate</code> needs the PostgreSQL (or MySQL)
 database named in the project's <code>.env</code>; nothing else has to be running.</p>
 <pre><code class="language-bash"># Install the CLI
 go install github.com/onipixel/oniworks/cmd/oni@latest
@@ -112,7 +91,8 @@ oni serve
 <p>The app listens on port 8080 (<code>server.port</code> in <code>config/app.yaml</code>):</p>
 <pre><code class="language-bash">curl http://localhost:8080/
 # {&quot;message&quot;:&quot;Welcome to my-app!&quot;,&quot;powered&quot;:&quot;OniWorks&quot;}
-</code></pre></section><section class="wide" id="hello-world"><h2><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iMCIgZmlsbD0iI2VjZmEyMSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQgNCkiIGQ9Ik04IDZsLTYgNiA2IDZtOC0xMiA2IDYtNiA2bS0zLTE2LTQgMjAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzE2MTYxMyIgc3Ryb2tlLXdpZHRoPSIxLjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvc3ZnPg0K" width="24" height="24" alt="">Hello World</h2><pre><code class="language-go">package main
+</code></pre></section><section class="wide" id="examples"><h2>Examples</h2><h3>Hello world</h3>
+<pre><code class="language-go">package main
 
 import (
     &quot;log&quot;
@@ -138,7 +118,9 @@ func main() {
         log.Fatal(err)
     }
 }
-</code></pre></section><section class="wide" id="realtime-in-20-lines"><h2><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iMCIgZmlsbD0iI2VjZmEyMSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQgNCkiIGQ9Ik04IDZsLTYgNiA2IDZtOC0xMiA2IDYtNiA2bS0zLTE2LTQgMjAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzE2MTYxMyIgc3Ryb2tlLXdpZHRoPSIxLjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvc3ZnPg0K" width="24" height="24" alt="">Realtime in 20 lines</h2><pre><code class="language-go">hub := realtime.New(realtime.Options{Memory: mem})
+</code></pre>
+<h3>Realtime in 20 lines</h3>
+<pre><code class="language-go">hub := realtime.New(realtime.Options{Memory: mem})
 
 // Server: route channel events
 hub.Channel(&quot;chat.{room}&quot;, func(conn *realtime.Conn, e *realtime.Event) error {
@@ -156,42 +138,10 @@ import { OniSocket } from &quot;@oniworks/socket&quot;
 const socket = new OniSocket(&quot;/ws&quot;)
 socket.channel(&quot;chat.general&quot;).on(&quot;broadcast&quot;, (e) =&gt; appendMessage(e.payload))
 socket.channel(&quot;chat.general&quot;).send(&quot;chat.message&quot;, { text: &quot;hey!&quot; })
-</code></pre></section><section class="wide" id="architecture"><h2><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iMCIgZmlsbD0iI2VjZmEyMSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQgNCkiIGQ9Ik0zIDNoN3Y3SDN6IE0xNCAzaDd2N2gtN3ogTTMgMTRoN3Y3SDN6IE0xNCAxNy41aDdtLTMuNS0zLjV2NyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTYxNjEzIiBzdHJva2Utd2lkdGg9IjEuNyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+DQo=" width="24" height="24" alt="">Architecture</h2><pre><code>oniworks/
-├── cmd/oni/          CLI (oni new, oni serve, oni make:*, oni migrate, ...)
-├── framework/
-│   ├── app/          Application bootstrap &amp; IoC container
-│   ├── http/         Router, context, middleware, validation binding
-│   ├── routing/      Route groups, named routes, trie-based dispatch
-│   ├── database/     Query builder, NULL-safe scanner, eager loading
-│   ├── migrations/   Schema migration engine (Up/Down, batch rollback)
-│   ├── seeder/       Database seeders
-│   ├── auth/         JWT, sessions, bcrypt, CSRF, per-request auth
-│   ├── roles/        RBAC — roles &amp; permissions with wildcard support
-│   ├── realtime/     Oni Socket — WebSocket hub, channels, presence
-│   ├── memory/       Oni Memory — distributed KV + pub/sub + TTL
-│   ├── queue/        Job queue (memory, Oni Memory + Redis drivers, exponential backoff)
-│   ├── scheduler/    Cron-style task scheduler (robfig/cron)
-│   ├── mail/         SMTP mailer with template support
-│   ├── storage/      File storage (local + S3-compatible)
-│   ├── validation/   Struct-tag validation with custom rules
-│   ├── config/       .env + YAML config
-│   ├── secrets/      AES-256-GCM encrypted secrets
-│   ├── logging/      Structured logger (slog)
-│   ├── errors/       Rich debug pages (dev) / clean JSON (prod)
-│   ├── health/       Health check endpoints
-│   ├── metrics/      Prometheus metrics
-│   ├── admin/        Auto-generated CRUD admin panel
-│   ├── deploy/       Caddy integration + auto TLS
-│   ├── backup/       Database backup &amp; restore
-│   └── frontend/     Vite manifest loader + TypeScript type generator
-├── testing/
-│   ├── stress/       Load test suite (HTTP, Memory, PostgreSQL, WebSocket)
-│   └── onigram/      Integration test application
-├── client/           Oni Socket TypeScript client (@oniworks/socket)
-├── stubs/            Code generation templates
-├── examples/         Example applications
-└── docs/             Guides and the codebase handbook
-</code></pre></section><section class="wide" id="core-concepts"><h2>Core Concepts</h2><h3>Query Builder</h3>
+</code></pre>
+<p>Runnable apps live in <a href="examples"><code>examples/</code></a>: a JSON API, a full-stack app, and a realtime chat.</p></section><section class="wide" id="a-closer-look"><h2>A closer look</h2><p>Each block opens to show the API.</p>
+<details>
+<summary><b>Query builder</b> — lazy, fluent, NULL-safe</summary>
 <p>Lazy, fluent, NULL-safe. Nothing executes until a terminal method is called:</p>
 <pre><code class="language-go">// Single row — returns ErrNotFound if no match
 var user User
@@ -250,7 +200,9 @@ err := db.Transaction(func(tx *database.DB) error {
 // Debugging: see the SQL without running it
 sql, args, _ := db.Table(&quot;users&quot;).Where(&quot;active = ?&quot;, true).ToSQL()
 </code></pre>
-<h3>Request Validation</h3>
+</details>
+<details>
+<summary><b>Request validation</b> — bind and validate in one call</summary>
 <p>Bind and validate in one call:</p>
 <pre><code class="language-go">func createUser(c *onihttp.Context) error {
     var in struct {
@@ -267,7 +219,9 @@ sql, args, _ := db.Table(&quot;users&quot;).Where(&quot;active = ?&quot;, true).
 silently passing, and messages are customizable per validator
 (<code>v.SetMessage("min", "{field} needs at least {param} characters")</code>) or per
 field (<code>validate_msg:"required=Please enter your name"</code>).</p>
-<h3>End-to-end types: Go → TypeScript</h3>
+</details>
+<details>
+<summary><b>End-to-end types</b> — Go structs and routes to TypeScript</summary>
 <p>Generate TS interfaces from your Go structs <strong>and</strong> a typed, dependency-free
 fetch client from your named routes:</p>
 <pre><code class="language-go">frontend.GenerateTypes(&quot;app/models&quot;, &quot;resources/ts/types.generated.ts&quot;)
@@ -283,7 +237,9 @@ const user = await api.user.show({ id: 42 })          // Promise&lt;User&gt;
 const made = await api.user.create({ name: &quot;Alice&quot; }) // typed body + response
 // non-2xx throws ApiError with .status and the parsed body
 </code></pre>
-<h3>Oni Socket — Realtime Platform</h3>
+</details>
+<details>
+<summary><b>Oni Socket</b> — the realtime platform</summary>
 <p>Oni Socket is not just a WebSocket wrapper — it is a full realtime platform:</p>
 <ul>
 <li><strong>Channel routing</strong> with <code>{param}</code> captures</li>
@@ -312,7 +268,9 @@ hub.Presence(&quot;room.{id}&quot;)  // tracks who's online per room
 
 r.Get(&quot;/ws&quot;, hub.Handler())
 </code></pre>
-<h3>Oni Memory — Distributed In-Memory Store</h3>
+</details>
+<details>
+<summary><b>Oni Memory</b> — the distributed in-memory store</summary>
 <pre><code class="language-go">mem := memory.New(memory.Options{
     Persist:      true,                       // snapshot on shutdown
     BindAddr:     &quot;:7946&quot;,                    // enable TCP gossip for multi-node
@@ -333,7 +291,46 @@ single node needs no external services. For multi-node, choose your transport �
 (HMAC challenge-response auth — the secret never goes on the wire — and
 vector-clock LWW with delete tombstones)
 or Redis (<code>memory.Options{RedisURL}</code>). Sessions and the queue have Redis
-drivers too. See <a href="docs/scaling.md">docs/scaling.md</a>.</p></section><section class="wide" id="performance"><h2>Performance</h2><p>The router is a per-method radix tree with pooled contexts and precomposed
+drivers too. See <a href="docs/scaling.md">docs/scaling.md</a>.</p>
+</details>
+<details>
+<summary><b>CLI</b> — every <code>oni</code> command</summary>
+<pre><code class="language-bash">oni new &lt;name&gt;                  Create a new project (with .air.toml for hot reload)
+oni new &lt;name&gt; --frontend       Create with Vite + TypeScript + Tailwind
+oni new &lt;name&gt; --force          Overwrite an existing directory
+
+oni serve                       Start dev server (uses Air if installed)
+oni build                       Compile production binary
+oni deploy --domain myapp.com   Deploy with Let's Encrypt TLS
+
+# Generators
+oni make:controller &lt;Name&gt;      HTTP controller
+oni make:model &lt;Name&gt;           Database model
+oni make:migration &lt;name&gt;       Migration file
+oni make:middleware &lt;Name&gt;      Middleware
+oni make:job &lt;Name&gt;             Background job
+oni make:mail &lt;Name&gt;            Mailer
+oni make:seeder &lt;Name&gt;          Database seeder
+oni make:channel &lt;Name&gt;         WebSocket channel handler
+oni make:policy &lt;Name&gt;          Authorization policy
+oni make:test &lt;Name&gt;            Test scaffold
+oni make:resource &lt;Name&gt;        Controller + model + migration
+
+# Database
+oni migrate                     Run pending migrations
+oni migrate:rollback            Rollback last batch
+oni migrate:fresh               Drop all + re-run
+oni migrate:status              Show status table
+oni db:seed                     Run seeders
+
+# Operations
+oni queue:work                  Start queue worker
+oni schedule:run                Run scheduled tasks
+oni route:list                  List all routes (--json for tooling)
+oni key:generate                Generate APP_KEY (--force to replace an existing one)
+oni health                      Run health checks
+</code></pre>
+</details></section><section class="wide" id="performance"><h2>Performance</h2><p>The router is a per-method radix tree with pooled contexts and precomposed
 middleware chains — dispatch is <strong>zero-allocation</strong> and independent of how many
 routes you register (<code>go test -bench . ./framework/routing/</code>, Ryzen 9 7940HS):</p>
 <table>
@@ -369,6 +366,8 @@ routes you register (<code>go test -bench . ./framework/routing/</code>, Ryzen 9
 </table>
 <p>CI enforces this: a perf gate fails the build on any allocation regression, and
 a stress smoke runs on every push.</p>
+<details>
+<summary><b>Under concurrent load</b> — the full stress run</summary>
 <p>Under concurrent load (<code>testing/stress</code>, 50 workers, Go 1.25, Windows):</p>
 <table>
 <thead>
@@ -442,41 +441,8 @@ a stress smoke runs on every push.</p>
 </tbody>
 </table>
 <p><sub>*PostgreSQL rows are from an earlier run against a local Postgres 18; the rest were re-measured after the router rewrite.</sub></p>
-<p>Run it yourself: <code>go run ./testing/stress --workers 50 --duration 8s</code></p></section><section class="wide" id="cli"><h2><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iMCIgZmlsbD0iI2VjZmEyMSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQgNCkiIGQ9Ik0zIDRoMTh2MTZIM3ogTTYgOGw0IDQtNCA0bTYgMGg1IiBmaWxsPSJub25lIiBzdHJva2U9IiMxNjE2MTMiIHN0cm9rZS13aWR0aD0iMS43IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4NCg==" width="24" height="24" alt="">CLI</h2><pre><code class="language-bash">oni new &lt;name&gt;                  Create a new project (with .air.toml for hot reload)
-oni new &lt;name&gt; --frontend       Create with Vite + TypeScript + Tailwind
-oni new &lt;name&gt; --force          Overwrite an existing directory
-
-oni serve                       Start dev server (uses Air if installed)
-oni build                       Compile production binary
-oni deploy --domain myapp.com   Deploy with Let's Encrypt TLS
-
-# Generators
-oni make:controller &lt;Name&gt;      HTTP controller
-oni make:model &lt;Name&gt;           Database model
-oni make:migration &lt;name&gt;       Migration file
-oni make:middleware &lt;Name&gt;      Middleware
-oni make:job &lt;Name&gt;             Background job
-oni make:mail &lt;Name&gt;            Mailer
-oni make:seeder &lt;Name&gt;          Database seeder
-oni make:channel &lt;Name&gt;         WebSocket channel handler
-oni make:policy &lt;Name&gt;          Authorization policy
-oni make:test &lt;Name&gt;            Test scaffold
-oni make:resource &lt;Name&gt;        Controller + model + migration
-
-# Database
-oni migrate                     Run pending migrations
-oni migrate:rollback            Rollback last batch
-oni migrate:fresh               Drop all + re-run
-oni migrate:status              Show status table
-oni db:seed                     Run seeders
-
-# Operations
-oni queue:work                  Start queue worker
-oni schedule:run                Run scheduled tasks
-oni route:list                  List all routes (--json for tooling)
-oni key:generate                Generate APP_KEY (--force to replace an existing one)
-oni health                      Run health checks
-</code></pre></section><section class="wide" id="documentation"><h2><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iMCIgZmlsbD0iI2VjZmEyMSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQgNCkiIGQ9Ik0zIDRoNXEzIDAgNCAyIDEtMiA0LTJoNXYxNWgtNXEtMyAwLTQgMi0xLTItNC0ySDN6IE0xMiA2djE1IiBmaWxsPSJub25lIiBzdHJva2U9IiMxNjE2MTMiIHN0cm9rZS13aWR0aD0iMS43IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4NCg==" width="24" height="24" alt="">Documentation</h2><table>
+<p>Run it yourself: <code>go run ./testing/stress --workers 50 --duration 8s</code></p>
+</details></section><section class="wide" id="documentation"><h2>Documentation</h2><table>
 <thead>
 <tr>
 <th>Guide</th>
@@ -526,60 +492,56 @@ oni health                      Run health checks
 </tr>
 </tbody>
 </table>
-<h3>Codebase handbook</h3>
-<p>For working on OniWorks itself. Every statement in these pages is tied to the
-source file that shows it.</p>
-<table>
-<thead>
-<tr>
-<th>Page</th>
-<th></th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><a href="docs/codebase/ARCHITECTURE.md">Architecture</a></td>
-<td>What runs in a process, what crosses nodes, one request traced end to end</td>
-</tr>
-<tr>
-<td><a href="docs/codebase/STRUCTURE.md">Repository map</a></td>
-<td>What each directory owns and where to start for common changes</td>
-</tr>
-<tr>
-<td><a href="docs/codebase/STACK.md">Technology stack</a></td>
-<td>Versions, dependencies, and what is actually selected at runtime</td>
-</tr>
-<tr>
-<td><a href="docs/codebase/CONVENTIONS.md">Conventions</a></td>
-<td>Patterns in use, and which checks CI enforces</td>
-</tr>
-<tr>
-<td><a href="docs/codebase/INTEGRATIONS.md">Integrations</a></td>
-<td>External systems, how each is enabled, timeouts and failure behavior</td>
-</tr>
-<tr>
-<td><a href="docs/codebase/TESTING.md">Testing</a></td>
-<td>Running the suites as CI does, gated tests, coverage by behavior</td>
-</tr>
-<tr>
-<td><a href="docs/codebase/CONCERNS.md">Known concerns</a></td>
-<td>Defects, accepted limits, and where documents and code disagree</td>
-</tr>
-</tbody>
-</table>
+<p><strong>Codebase handbook</strong> — for working on OniWorks itself; every statement is tied to the source file that shows it:
+<a href="docs/codebase/ARCHITECTURE.md">Architecture</a> ·
+<a href="docs/codebase/STRUCTURE.md">Repository map</a> ·
+<a href="docs/codebase/STACK.md">Technology stack</a> ·
+<a href="docs/codebase/CONVENTIONS.md">Conventions</a> ·
+<a href="docs/codebase/INTEGRATIONS.md">Integrations</a> ·
+<a href="docs/codebase/TESTING.md">Testing</a> ·
+<a href="docs/codebase/CONCERNS.md">Known concerns</a></p>
+<details>
+<summary><b>Project layout</b></summary>
+<pre><code>oniworks/
+├── cmd/oni/          CLI (oni new, oni serve, oni make:*, oni migrate, ...)
+├── framework/
+│   ├── app/          Application bootstrap &amp; IoC container
+│   ├── http/         Router, context, middleware, validation binding
+│   ├── routing/      Route groups, named routes, trie-based dispatch
+│   ├── database/     Query builder, NULL-safe scanner, eager loading
+│   ├── migrations/   Schema migration engine (Up/Down, batch rollback)
+│   ├── seeder/       Database seeders
+│   ├── auth/         JWT, sessions, bcrypt, CSRF, per-request auth
+│   ├── roles/        RBAC — roles &amp; permissions with wildcard support
+│   ├── realtime/     Oni Socket — WebSocket hub, channels, presence
+│   ├── memory/       Oni Memory — distributed KV + pub/sub + TTL
+│   ├── queue/        Job queue (memory, Oni Memory + Redis drivers, exponential backoff)
+│   ├── scheduler/    Cron-style task scheduler (robfig/cron)
+│   ├── mail/         SMTP mailer with template support
+│   ├── storage/      File storage (local + S3-compatible)
+│   ├── validation/   Struct-tag validation with custom rules
+│   ├── config/       .env + YAML config
+│   ├── secrets/      AES-256-GCM encrypted secrets
+│   ├── logging/      Structured logger (slog)
+│   ├── errors/       Rich debug pages (dev) / clean JSON (prod)
+│   ├── health/       Health check endpoints
+│   ├── metrics/      Prometheus metrics
+│   ├── admin/        Auto-generated CRUD admin panel
+│   ├── deploy/       Caddy integration + auto TLS
+│   ├── backup/       Database backup &amp; restore
+│   └── frontend/     Vite manifest loader + TypeScript type generator
+├── testing/
+│   ├── stress/       Load test suite (HTTP, Memory, PostgreSQL, WebSocket)
+│   └── onigram/      Integration test application
+├── client/           Oni Socket TypeScript client (@oniworks/socket)
+├── stubs/            Code generation templates
+├── examples/         Example applications
+└── docs/             Guides and the codebase handbook
+</code></pre>
+</details>
 <blockquote>
 <p>📖 Full documentation site — coming soon at <strong>oniworks.dev</strong></p>
-</blockquote></section><section id="onimail-on-hold"><h2>OniMail — On Hold</h2><p>OniMail is a self-hosted, Gmail-style private email platform built on top of OniWorks. It is <strong>on hold</strong>: finishing the framework comes first. It lives outside this repository and will be released as a <strong>separate package</strong> when work resumes.</p>
-<blockquote>
-<p>⏸️ <strong>Paused</strong> — a prototype has working core SMTP/IMAP/webmail, but several production features (admin UI, S3 storage, auto-TLS, quota enforcement) were not finished.</p>
-</blockquote>
-<p><strong>What it is meant to include:</strong>
-- Full SMTP + IMAP4rev2 server
-- Gmail-quality webmail (TypeScript + Tailwind)
-- Real-time inbox via Oni Socket
-- DKIM / SPF / DMARC authentication
-- Marketing campaigns with open/click tracking</p>
-<p>Follow this repo for updates.</p></section><section class="wide" id="status"><h2>Status</h2><p>OniWorks is a passion project: the framework comes first, and side projects built on it
+</blockquote></section><section class="wide" id="status"><h2>Status</h2><p>OniWorks is a passion project: the framework comes first, and side projects built on it
 (such as OniMail) wait until it is finished.</p>
 <p><strong>v1.0.0 + audit pass 3 + cluster coordination (on <code>main</code>, not yet tagged).</strong> The framework has been through
 three full audit-and-hardening passes (security defaults, data-layer correctness,
@@ -587,6 +549,15 @@ concurrency under load, multi-node behavior, hot-path performance) — every fix
 with a regression test. 32 test packages, a live-Postgres integration suite, a two-node
 realtime integration test, and CI running the race detector, a three-process chaos test of
 the cluster, a perf-regression gate, a stress smoke, and a coverage ratchet.</p>
+<p><strong>Still open</strong></p>
+<ul>
+<li>☐ Mail verified end to end against a real SMTP server</li>
+<li>☐ Hosted documentation site (oniworks.dev)</li>
+<li>☐ OniMail package (on hold until the framework is finished)</li>
+<li>☐ OAuth / social login, 2FA, image processing (post-1.0)</li>
+</ul>
+<details>
+<summary><b>What is done</b></summary>
 <ul>
 <li>✔ Core HTTP layer + radix-tree router (zero-alloc dispatch)</li>
 <li>✔ Query builder — NULL-safe scanner, eager loading, upsert, aggregates, chunking, cursor pagination</li>
@@ -610,16 +581,10 @@ the cluster, a perf-regression gate, a stress smoke, and a coverage ratchet.</p>
 <li>✔ <code>v1.0.0</code> tagged — CI fully green (race detector, live Postgres, perf gate, stress)</li>
 <li>✔ Audit pass 3 — ~65 fixes: login cookie, gossip auth, proxy IP spoofing, Redis queue
       poison jobs, multi-node scheduler/presence/broadcast, validation, admin, migration lock</li>
-<li>☐ Mail verified end to end against a real SMTP server</li>
-<li>☐ Hosted documentation site (oniworks.dev)</li>
-<li>☐ OniMail package (on hold until the framework is finished)</li>
-<li>☐ OAuth / social login, 2FA, image processing (post-1.0)</li>
 </ul>
-<p>See <a href="ROADMAP.md">ROADMAP.md</a> for the current state, what is next and the milestone history,
-<a href="docs/codebase/CONCERNS.md">docs/codebase/CONCERNS.md</a> for known defects and limits, and
-<a href="CHANGELOG.md">CHANGELOG.md</a> for the full list of changes — including <strong>breaking changes</strong> if you're upgrading from
-an earlier checkout.</p>
-<h3>Upgrading from v1.0.0</h3>
+</details>
+<details>
+<summary><b>Upgrading from v1.0.0</b> — behavior changes on <code>main</code></summary>
 <p>Audit pass 3 changes behavior in a few places:</p>
 <ul>
 <li><strong>Gossip cluster</strong> — new handshake (HMAC challenge-response). Upgrade every node
@@ -640,7 +605,23 @@ an earlier checkout.</p>
   group aliases (use <code>oni make:*</code> / <code>oni secrets:*</code>).</li>
 <li><strong>CLI</strong> — <code>oni key:generate</code> refuses to replace an existing <code>APP_KEY</code> without <code>--force</code>;
   <code>oni make:*</code> refuses to overwrite files.</li>
-</ul></section><section class="wide" id="contributing"><h2><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iMCIgZmlsbD0iI2VjZmEyMSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQgNCkiIGQ9Ik0zIDNoNnY2SDN6IE0xNSAxNWg2djZoLTZ6IE02IDl2OWg5IE05IDZoOXY5IiBmaWxsPSJub25lIiBzdHJva2U9IiMxNjE2MTMiIHN0cm9rZS13aWR0aD0iMS43IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4NCg==" width="24" height="24" alt="">Contributing</h2><pre><code class="language-bash">git clone https://github.com/onipixel/oniworks
+</ul>
+</details>
+<p>See <a href="ROADMAP.md">ROADMAP.md</a> for the current state, what is next and the milestone history,
+<a href="docs/codebase/CONCERNS.md">docs/codebase/CONCERNS.md</a> for known defects and limits, and
+<a href="CHANGELOG.md">CHANGELOG.md</a> for the full list of changes — including <strong>breaking changes</strong> if you're upgrading from
+an earlier checkout.</p>
+<h3>OniMail — on hold</h3>
+<p>OniMail is a self-hosted, Gmail-style private email platform built on top of OniWorks. It is <strong>on hold</strong>: finishing the framework comes first. It lives outside this repository and will be released as a <strong>separate package</strong> when work resumes.</p>
+<blockquote>
+<p>⏸️ <strong>Paused</strong> — a prototype has working core SMTP/IMAP/webmail, but several production features (admin UI, S3 storage, auto-TLS, quota enforcement) were not finished.</p>
+</blockquote>
+<p><strong>What it is meant to include:</strong>
+- Full SMTP + IMAP4rev2 server
+- Gmail-quality webmail (TypeScript + Tailwind)
+- Real-time inbox via Oni Socket
+- DKIM / SPF / DMARC authentication
+- Marketing campaigns with open/click tracking</p></section><section class="wide" id="contributing"><h2>Contributing</h2><pre><code class="language-bash">git clone https://github.com/onipixel/oniworks
 cd oniworks
 go mod download
 go test ./...
@@ -651,4 +632,7 @@ go run ./testing/stress --workers 50 --duration 8s
 <p><code>go test ./...</code> needs only Go: tests that want PostgreSQL or Redis skip
 without them. <a href="docs/codebase/TESTING.md">docs/codebase/TESTING.md</a> lists the
 gated suites and the exact commands CI runs; <a href="CONTRIBUTING.md">CONTRIBUTING.md</a>
-covers the workflow.</p></section><section id="license"><h2><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iMCIgZmlsbD0iI2VjZmEyMSIvPjxwYXRoIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQgNCkiIGQ9Ik01IDJoMTBsNCA0djE2SDV6IE0xNCAzdjVoNSBNOCAxM2g4bS04IDRoNiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTYxNjEzIiBzdHJva2Utd2lkdGg9IjEuNyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+DQo=" width="24" height="24" alt="">License</h2><p>MIT — see <a href="LICENSE">LICENSE</a>.</p></section></article></main></body></html>
+covers the workflow.</p></section><section id="license"><h2>License</h2><p>MIT — see <a href="LICENSE">LICENSE</a>.</p>
+<div>
+<sub>Built by <a href="https://github.com/onipixel">OniPixel</a> · <a href="https://github.com/onipixel/oniworks">github.com/onipixel/oniworks</a></sub>
+</div></section></article></main></body></html>
