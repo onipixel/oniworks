@@ -386,6 +386,10 @@ func (g *gossipTransport) connectToPeers() {
 
 func (g *gossipTransport) maintainConn(p peer) {
 	addr := p.addr
+	// Dial retries back off from 100ms to 5s: when a cluster boots together,
+	// peers start listening within milliseconds of each other, and a flat 5s
+	// wait after the first refused dial delayed every link by 5s.
+	backoff := 100 * time.Millisecond
 	for {
 		select {
 		case <-g.done:
@@ -395,11 +399,13 @@ func (g *gossipTransport) maintainConn(p peer) {
 
 		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 		if err != nil {
-			if !g.sleepUnlessDone(5 * time.Second) {
+			if !g.sleepUnlessDone(backoff) {
 				return
 			}
+			backoff = min(2*backoff, 5*time.Second)
 			continue
 		}
+		backoff = 100 * time.Millisecond
 
 		if err := g.handshake(conn, true); err != nil {
 			g.logger.Warn("gossip: peer auth failed", "addr", addr, "error", err)
