@@ -1,15 +1,15 @@
-<div align="center">
+# OniWorks
+
+OniWorks is a batteries-included Go web framework, inspired by Laravel, that thinks in realtime: built for live, connected applications.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="modernreadme-assets/wave-dark.svg"><img src="modernreadme-assets/wave-light.svg" alt=""></picture>
 
 <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go" alt="Go 1.25+">
 <img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="MIT License">
 <img src="https://img.shields.io/badge/version-v1.0.0-blue?style=flat" alt="v1.0.0">
 <img src="https://img.shields.io/badge/PostgreSQL-primary-336791?style=flat&logo=postgresql" alt="PostgreSQL">
 
-# OniWorks
-
-**The Go framework that thinks in realtime.**
-
-OniWorks is a batteries-included Go web framework inspired by Laravel, built for the era of live, connected applications. It provides a full MVC stack, a type-safe query builder, authentication, WebSockets, a distributed in-memory store, queues, a scheduler, and a Vite+TypeScript frontend layer — all with a single import.
+It provides a full MVC stack, a type-safe query builder, authentication, WebSockets, a distributed in-memory store, queues, a scheduler, and a Vite+TypeScript frontend layer — all with a single import.
 
 ```
 event → socket → memory → broadcast → UI
@@ -18,8 +18,6 @@ event → socket → memory → broadcast → UI
 ```
 
 **Repository:** [github.com/onipixel/oniworks](https://github.com/onipixel/oniworks) · Maintained by **[OniPixel](https://github.com/onipixel)**
-
-</div>
 
 ---
 
@@ -51,7 +49,7 @@ Most Go web libraries give you routing and leave the rest to you. OniWorks gives
 
 ---
 
-## Quick Start
+## <img src="modernreadme-assets/install.svg" width="24" height="24" alt=""> Quick Start
 
 Requires Go 1.25 or later. `oni migrate` needs the PostgreSQL (or MySQL)
 database named in the project's `.env`; nothing else has to be running.
@@ -76,7 +74,7 @@ curl http://localhost:8080/
 # {"message":"Welcome to my-app!","powered":"OniWorks"}
 ```
 
-## Hello World
+## <img src="modernreadme-assets/code.svg" width="24" height="24" alt=""> Hello World
 
 ```go
 package main
@@ -107,7 +105,7 @@ func main() {
 }
 ```
 
-## Realtime in 20 lines
+## <img src="modernreadme-assets/code.svg" width="24" height="24" alt=""> Realtime in 20 lines
 
 ```go
 hub := realtime.New(realtime.Options{Memory: mem})
@@ -134,7 +132,7 @@ socket.channel("chat.general").send("chat.message", { text: "hey!" })
 
 ---
 
-## Architecture
+## <img src="modernreadme-assets/modules.svg" width="24" height="24" alt=""> Architecture
 
 ```
 oniworks/
@@ -384,7 +382,7 @@ Run it yourself: `go run ./testing/stress --workers 50 --duration 8s`
 
 ---
 
-## CLI
+## <img src="modernreadme-assets/terminal.svg" width="24" height="24" alt=""> CLI
 
 ```bash
 oni new <name>                  Create a new project (with .air.toml for hot reload)
@@ -425,7 +423,7 @@ oni health                      Run health checks
 
 ---
 
-## Documentation
+## <img src="modernreadme-assets/guide.svg" width="24" height="24" alt=""> Documentation
 
 | Guide | |
 |---|---|
@@ -545,7 +543,7 @@ Audit pass 3 changes behavior in a few places:
 
 ---
 
-## Contributing
+## <img src="modernreadme-assets/workflow.svg" width="24" height="24" alt=""> Contributing
 
 ```bash
 git clone https://github.com/onipixel/oniworks
@@ -564,6 +562,6 @@ covers the workflow.
 
 ---
 
-## License
+## <img src="modernreadme-assets/license.svg" width="24" height="24" alt=""> License
 
 MIT — see [LICENSE](LICENSE).
