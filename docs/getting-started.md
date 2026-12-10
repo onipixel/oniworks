@@ -97,7 +97,10 @@ go install github.com/air-verse/air@latest
 
 ## Environment
 
-OniWorks loads `.env` and merges it with `config/app.yaml`:
+The generated `main.go` calls `oni.Load(".env", "config/app.yaml")`, which reads
+`.env` into the process environment and `config/app.yaml` into config keys.
+The two are separate: a value in `.env` does not override a key in the YAML
+file. The generated `.env`:
 
 ```env
 APP_NAME=MyApp

@@ -36,10 +36,11 @@ Most Go web libraries give you routing and leave the rest to you. OniWorks gives
 | Request validation (`c.Validate()`, custom messages) | ✅ |
 | WebSocket realtime (Oni Socket) — multi-node verified | ✅ |
 | Distributed in-memory store (Oni Memory) — gossip or Redis sync | ✅ |
+| Cluster locks, compare-and-swap and linearizable reads — built in, no Redis | ✅ |
 | Queue + background jobs (at-least-once; shared across nodes via Oni Memory, Redis optional) | ✅ |
 | Scheduler / cron — one run per tick across nodes (`WithLock`) | ✅ |
 | Sessions — Oni Memory driver shared across nodes (no sticky LB), Redis optional | ✅ |
-| Mail / SMTP | ✅ |
+| Mail / SMTP — implemented and unit-tested; not yet verified against a real mail server | ⚠️ |
 | File storage (local + S3-compatible) | ✅ |
 | Auto TLS via Caddy (Oni Deploy) | ✅ |
 | CLI code generator (`oni make:*`) | ✅ |
@@ -52,6 +53,9 @@ Most Go web libraries give you routing and leave the rest to you. OniWorks gives
 
 ## Quick Start
 
+Requires Go 1.25 or later. `oni migrate` needs the PostgreSQL (or MySQL)
+database named in the project's `.env`; nothing else has to be running.
+
 ```bash
 # Install the CLI
 go install github.com/onipixel/oniworks/cmd/oni@latest
@@ -63,6 +67,13 @@ cd my-app
 # Configure .env, then:
 oni migrate
 oni serve
+```
+
+The app listens on port 8080 (`server.port` in `config/app.yaml`):
+
+```bash
+curl http://localhost:8080/
+# {"message":"Welcome to my-app!","powered":"OniWorks"}
 ```
 
 ## Hello World
@@ -139,7 +150,7 @@ oniworks/
 │   ├── roles/        RBAC — roles & permissions with wildcard support
 │   ├── realtime/     Oni Socket — WebSocket hub, channels, presence
 │   ├── memory/       Oni Memory — distributed KV + pub/sub + TTL
-│   ├── queue/        Job queue (memory + Redis drivers, exponential backoff)
+│   ├── queue/        Job queue (memory, Oni Memory + Redis drivers, exponential backoff)
 │   ├── scheduler/    Cron-style task scheduler (robfig/cron)
 │   ├── mail/         SMTP mailer with template support
 │   ├── storage/      File storage (local + S3-compatible)
@@ -157,11 +168,10 @@ oniworks/
 ├── testing/
 │   ├── stress/       Load test suite (HTTP, Memory, PostgreSQL, WebSocket)
 │   └── onigram/      Integration test application
+├── client/           Oni Socket TypeScript client (@oniworks/socket)
 ├── stubs/            Code generation templates
 ├── examples/         Example applications
-└── sample/
-    ├── oniworks-site/ Documentation website
-    └── onimail/       OniMail — self-hosted email platform built with OniWorks
+└── docs/             Guides and the codebase handbook
 ```
 
 ---
@@ -326,8 +336,8 @@ cancel := mem.Subscribe("orders.*", func(topic string, payload any) {
 })
 ```
 
-Memory-first is the default everywhere: a single node needs no external
-services. For multi-node, choose your transport — the built-in gossip cluster
+OniWorks is memory-first: every subsystem has an in-process backend, so a
+single node needs no external services. For multi-node, choose your transport — the built-in gossip cluster
 (HMAC challenge-response auth — the secret never goes on the wire — and
 vector-clock LWW with delete tombstones)
 or Redis (`memory.Options{RedisURL}`). Sessions and the queue have Redis
@@ -430,17 +440,32 @@ oni health                      Run health checks
 | [CLI Reference](docs/cli.md) | All `oni` commands |
 | [Testing](docs/testing.md) | HTTP test helpers, fakes for mail / queue / storage |
 
+### Codebase handbook
+
+For working on OniWorks itself. Every statement in these pages is tied to the
+source file that shows it.
+
+| Page | |
+|---|---|
+| [Architecture](docs/codebase/ARCHITECTURE.md) | What runs in a process, what crosses nodes, one request traced end to end |
+| [Repository map](docs/codebase/STRUCTURE.md) | What each directory owns and where to start for common changes |
+| [Technology stack](docs/codebase/STACK.md) | Versions, dependencies, and what is actually selected at runtime |
+| [Conventions](docs/codebase/CONVENTIONS.md) | Patterns in use, and which checks CI enforces |
+| [Integrations](docs/codebase/INTEGRATIONS.md) | External systems, how each is enabled, timeouts and failure behavior |
+| [Testing](docs/codebase/TESTING.md) | Running the suites as CI does, gated tests, coverage by behavior |
+| [Known concerns](docs/codebase/CONCERNS.md) | Defects, accepted limits, and where documents and code disagree |
+
 > 📖 Full documentation site — coming soon at **oniworks.dev**
 
 ---
 
-## OniMail — Coming Soon
+## OniMail — On Hold
 
-OniMail is a self-hosted email platform being built on top of OniWorks. It will be released as a **separate package** once it reaches a stable state.
+OniMail is a self-hosted, Gmail-style private email platform built on top of OniWorks. It is **on hold**: finishing the framework comes first. It lives outside this repository and will be released as a **separate package** when work resumes.
 
-> ⏳ **Work in progress** — core SMTP/IMAP/webmail functionality works, but several production features (admin UI, S3 storage, auto-TLS, quota enforcement) are still being completed.
+> ⏸️ **Paused** — a prototype has working core SMTP/IMAP/webmail, but several production features (admin UI, S3 storage, auto-TLS, quota enforcement) were not finished.
 
-**What it will include:**
+**What it is meant to include:**
 - Full SMTP + IMAP4rev2 server
 - Gmail-quality webmail (TypeScript + Tailwind)
 - Real-time inbox via Oni Socket
@@ -453,12 +478,15 @@ Follow this repo for updates.
 
 ## Status
 
-**v1.0.0 + audit pass 3 (on `main`, not yet tagged).** The framework has been through
+OniWorks is a passion project: the framework comes first, and side projects built on it
+(such as OniMail) wait until it is finished.
+
+**v1.0.0 + audit pass 3 + cluster coordination (on `main`, not yet tagged).** The framework has been through
 three full audit-and-hardening passes (security defaults, data-layer correctness,
 concurrency under load, multi-node behavior, hot-path performance) — every fix locked in
-with a regression test. 31 test packages, a live-Postgres integration suite, a two-node
-realtime integration test, and CI running the race detector, a perf-regression gate, a
-stress smoke, and a coverage ratchet.
+with a regression test. 32 test packages, a live-Postgres integration suite, a two-node
+realtime integration test, and CI running the race detector, a three-process chaos test of
+the cluster, a perf-regression gate, a stress smoke, and a coverage ratchet.
 
 - [x] Core HTTP layer + radix-tree router (zero-alloc dispatch)
 - [x] Query builder — NULL-safe scanner, eager loading, upsert, aggregates, chunking, cursor pagination
@@ -467,9 +495,13 @@ stress smoke, and a coverage ratchet.
 - [x] Auth (JWT + sessions + CSRF + RBAC) — hardened, session rotation on login/logout
 - [x] Oni Socket (WebSocket realtime) — cross-node broadcast + presence, verified by integration test
 - [x] Oni Memory (distributed KV + pub/sub) — authenticated gossip or Redis sync
-- [x] Queue (at-least-once, memory + Redis) + scheduler
+- [x] Cluster coordination in Oni Memory — locks with fencing tokens, compare-and-swap,
+      linearizable reads and a shared queue on a built-in consensus log; chaos-tested with
+      real processes
+- [x] Queue (at-least-once; memory, Oni Memory, Redis) + scheduler
 - [x] Sessions — shared cluster-wide via Oni Memory (Redis driver optional)
-- [x] Mail + storage (local + S3)
+- [x] Mail + storage (local + S3) — mail is unit-tested but has not yet been sent through
+      a real SMTP server
 - [x] CLI generator (`oni make:*`) + working scaffold loop
 - [x] Admin panel (fail-closed auth, CSRF)
 - [x] Vite + TypeScript + Tailwind v4 + typed API client generation
@@ -478,12 +510,14 @@ stress smoke, and a coverage ratchet.
 - [x] `v1.0.0` tagged — CI fully green (race detector, live Postgres, perf gate, stress)
 - [x] Audit pass 3 — ~65 fixes: login cookie, gossip auth, proxy IP spoofing, Redis queue
       poison jobs, multi-node scheduler/presence/broadcast, validation, admin, migration lock
+- [ ] Mail verified end to end against a real SMTP server
 - [ ] Hosted documentation site (oniworks.dev)
-- [ ] OniMail package (coming soon)
+- [ ] OniMail package (on hold until the framework is finished)
 - [ ] OAuth / social login, 2FA, image processing (post-1.0)
 
-See [ROADMAP.md](ROADMAP.md) for the milestone history and [CHANGELOG.md](CHANGELOG.md)
-for the full list of changes — including **breaking changes** if you're upgrading from
+See [ROADMAP.md](ROADMAP.md) for the current state, what is next and the milestone history,
+[docs/codebase/CONCERNS.md](docs/codebase/CONCERNS.md) for known defects and limits, and
+[CHANGELOG.md](CHANGELOG.md) for the full list of changes — including **breaking changes** if you're upgrading from
 an earlier checkout.
 
 ### Upgrading from v1.0.0
@@ -522,6 +556,11 @@ go test ./...
 # Run stress tests
 go run ./testing/stress --workers 50 --duration 8s
 ```
+
+`go test ./...` needs only Go: tests that want PostgreSQL or Redis skip
+without them. [docs/codebase/TESTING.md](docs/codebase/TESTING.md) lists the
+gated suites and the exact commands CI runs; [CONTRIBUTING.md](CONTRIBUTING.md)
+covers the workflow.
 
 ---
 

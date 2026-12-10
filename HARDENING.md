@@ -1,5 +1,13 @@
 # OniWorks — Hardening & Completion Roadmap
 
+> **Status, December 2026: historical.** This is the review of 2026-06-29 that drove
+> milestones M0–M5 in [ROADMAP.md](ROADMAP.md). Those milestones are complete and shipped in
+> `v1.0.0`; the roadmap records which test covers each fix, and names the two items that
+> were parked (soft delete derived from model metadata, and eager-load soft-delete filtering
+> with non-`id` many-to-many keys). The `file:line` references below describe the code as it
+> was then. For what is known to be wrong today, see
+> [docs/codebase/CONCERNS.md](docs/codebase/CONCERNS.md).
+
 > Full-framework review, 2026-06-29. Baseline: `go build ./...` clean, `go test ./...` green
 > (12/28 modules), one `go vet` warning. The framework is genuinely large and well-structured
 > (~15K LOC, 28 modules) and its docs/stubs match the real API unusually well. The flaws below

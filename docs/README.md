@@ -24,9 +24,25 @@ event → socket → memory → broadcast → UI
 | [Authentication](auth.md) | JWT, session auth, password hashing, CSRF, RBAC |
 | [Realtime — Oni Socket](realtime.md) | WebSockets, channel routing, presence, reconnect/resume |
 | [Oni Memory](memory.md) | Distributed KV store, pub/sub, TTL, gossip sync |
+| [Scaling](scaling.md) | Multi-node deployment: gossip or Redis, and the limits of each |
 | [Frontend](frontend.md) | Vite + TypeScript + Tailwind v4 integration |
 | [CLI Reference](cli.md) | All `oni` commands — generators, migrations, queue, deploy |
 | [Testing](testing.md) | HTTP test helpers, fluent assertions, request builders |
+
+## Codebase handbook
+
+For contributors: how the framework itself is put together. Each page links
+the source files that back its statements.
+
+| Page | Description |
+|------|-------------|
+| [Architecture](codebase/ARCHITECTURE.md) | Components, process and node boundaries, one request traced end to end |
+| [Repository map](codebase/STRUCTURE.md) | What each directory owns; where to start for common changes |
+| [Technology stack](codebase/STACK.md) | Versions, dependencies, what is selected at runtime |
+| [Conventions](codebase/CONVENTIONS.md) | Patterns in use and the checks CI enforces |
+| [Integrations](codebase/INTEGRATIONS.md) | External systems, configuration, timeouts and failure behavior |
+| [Testing](codebase/TESTING.md) | Running the suites as CI does; gated tests |
+| [Known concerns](codebase/CONCERNS.md) | Defects, accepted limits, document and code mismatches |
 
 ---
 
@@ -56,7 +72,7 @@ framework/
 ├── roles/        RBAC — roles & permissions with wildcard support
 ├── realtime/     Oni Socket — WebSocket hub, channels, presence
 ├── memory/       Oni Memory — distributed KV + pub/sub + TTL
-├── queue/        Background jobs (memory + Redis drivers)
+├── queue/        Background jobs (memory, Oni Memory + Redis drivers)
 ├── scheduler/    Cron-style task scheduler
 ├── mail/         SMTP mailer with HTML template rendering
 ├── storage/      File storage (local + S3-compatible)

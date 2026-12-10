@@ -23,7 +23,7 @@ batch transactionality against a real database. They are **skipped** unless
 ```bash
 # point at a throwaway database — the tests create/drop their own tables
 export ONIWORKS_TEST_DSN="postgres://postgres:password@127.0.0.1:5432/oniworks_test"
-go test ./framework/database/ ./framework/migrations/ -run Integration -v
+go test ./framework/database/ ./framework/migrations/ ./framework/admin/ -run Integration -v
 go test ./framework/migrations/ -run MigrateBatch -v
 ```
 

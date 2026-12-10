@@ -11,8 +11,7 @@ overwrites a held lock. Added later: an Oni Memory queue driver on the same
 log; append batches bounded by bytes (1 MiB) as well as count; commands
 capped at 4 MiB (`ErrTooLarge`); snapshot messages over 4 MiB sent in chunks
 (reassembled up to 1 GiB); the step-5 chaos test on real processes
-(`TestChaosCluster`, run in CI), without Docker and without clock skew, see
-§11.
+(`TestChaosCluster`, run in CI), without Docker, see §11.
 
 Step 3 of the "Oni Memory replaces Redis" plan ·
 Depends on: gossip transport, cluster counters, catch-up (all on `main`).
